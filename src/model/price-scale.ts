@@ -1,4 +1,4 @@
-import { IFormatter } from '../formatters/iformatter';
+import { IPriceFormatter } from '../formatters/iprice-formatter';
 import { PercentageFormatter } from '../formatters/percentage-formatter';
 import { PriceFormatter } from '../formatters/price-formatter';
 
@@ -8,10 +8,12 @@ import { ISubscription } from '../helpers/isubscription';
 import { DeepPartial, merge } from '../helpers/strict-type-checks';
 
 import { BarCoordinates, BarPrice, BarPrices } from './bar';
+import { ColorParser } from './colors';
 import { Coordinate } from './coordinate';
 import { FirstValue, IPriceDataSource } from './iprice-data-source';
 import { LayoutOptions } from './layout-options';
-import { LocalizationOptions } from './localization-options';
+import { LocalizationOptionsBase } from './localization-options';
+import { PriceFormatterFn, TickmarksPriceFormatterFn } from './price-formatter-fn';
 import { PriceRangeImpl } from './price-range-impl';
 import {
 	canConvertPriceRangeFromLog,
@@ -20,6 +22,9 @@ import {
 	fromIndexedTo100,
 	fromLog,
 	fromPercent,
+	LogFormula,
+	logFormulaForPriceRange,
+	logFormulasAreSame,
 	toIndexedTo100,
 	toIndexedTo100Range,
 	toLog,
@@ -32,16 +37,25 @@ import { sortSources } from './sort-sources';
 import { SeriesItemsIndexesRange, TimePointIndex } from './time-data';
 
 /**
- * Enum of possible price scale modes
- * Normal mode displays original price values
- * Logarithmic mode makes price scale show logarithms of series values instead of original values
- * Percentage turns the percentage mode on.
- * IndexedTo100 turns the "indexed to 100" mode on
+ * Represents the price scale mode.
  */
 export const enum PriceScaleMode {
+	/**
+	 * Price scale shows prices. Price range changes linearly.
+	 */
 	Normal,
+	/**
+	 * Price scale shows prices. Price range changes logarithmically.
+	 */
 	Logarithmic,
+	/**
+	 * Price scale shows percentage values according the first visible value of the price scale.
+	 * The first visible value is 0% in this mode.
+	 */
 	Percentage,
+	/**
+	 * The same as percentage mode, but the first value is moved to 100.
+	 */
 	IndexedTo100,
 }
 
@@ -54,6 +68,7 @@ export interface PriceScaleState {
 export interface PriceMark {
 	coord: Coordinate;
 	label: string;
+	logical: number;
 }
 
 export interface PricedValue {
@@ -61,43 +76,141 @@ export interface PricedValue {
 	y: Coordinate;
 }
 
-/** Defines margins of the price scale */
+/** Defines margins of the price scale. */
 export interface PriceScaleMargins {
-	/** Top margin in percentages. Must be greater or equal to 0 and less than 100 */
+	/**
+	 * Top margin in percentages. Must be greater or equal to 0 and less than 1.
+	 */
 	top: number;
-	/** Bottom margin in percentages. Must be greater or equal to 0 and less than 100 */
+	/**
+	 * Bottom margin in percentages. Must be greater or equal to 0 and less than 1.
+	 */
 	bottom: number;
 }
 
-export type PriceAxisPosition = 'left' | 'right' | 'none';
-
 /** Structure that describes price scale options */
 export interface PriceScaleOptions {
-	/** True makes chart calculate the price range automatically based on the visible data range */
-	autoScale: boolean;
-	/** Mode of the price scale */
-	mode: PriceScaleMode;
-	/** True inverts the scale. Makes larger values drawn lower. Affects both the price scale and the data on the chart */
-	invertScale: boolean;
-	/** True value prevents labels on the price scale from overlapping one another by aligning them one below others */
-	alignLabels: boolean;
 	/**
-	 * @deprecated Defines position of the price scale on the chart
-	 * @internal
+	 * Autoscaling is a feature that automatically adjusts a price scale to fit the visible range of data.
+	 * Note that overlay price scales are always auto-scaled.
+	 *
+	 * @defaultValue `true`
 	 */
-	position?: PriceAxisPosition;
-	/** Defines price margins for the price scale */
+	autoScale: boolean;
+
+	/**
+	 * Price scale mode.
+	 *
+	 * @defaultValue {@link PriceScaleMode.Normal}
+	 */
+	mode: PriceScaleMode;
+
+	/**
+	 * Invert the price scale, so that a upwards trend is shown as a downwards trend and vice versa.
+	 * Affects both the price scale and the data on the chart.
+	 *
+	 * @defaultValue `false`
+	 */
+	invertScale: boolean;
+
+	/**
+	 * Align price scale labels to prevent them from overlapping.
+	 *
+	 * @defaultValue `true`
+	 */
+	alignLabels: boolean;
+
+	/**
+	 * Price scale margins.
+	 *
+	 * @defaultValue `{ bottom: 0.1, top: 0.2 }`
+	 * @example
+	 * ```js
+	 * chart.priceScale('right').applyOptions({
+	 *     scaleMargins: {
+	 *         top: 0.8,
+	 *         bottom: 0,
+	 *     },
+	 * });
+	 * ```
+	 */
 	scaleMargins: PriceScaleMargins;
-	/** Set true to draw a border between the price scale and the chart area */
+
+	/**
+	 * Set true to draw a border between the price scale and the chart area.
+	 *
+	 * @defaultValue `true`
+	 */
 	borderVisible: boolean;
-	/** Defines a color of the border between the price scale and the chart area. It is ignored if borderVisible is false */
+
+	/**
+	 * Price scale border color.
+	 *
+	 * @defaultValue `'#2B2B43'`
+	 */
 	borderColor: string;
-	/** Indicates whether the price scale displays only full lines of text or partial lines. */
+
+	/**
+	 * Price scale text color.
+	 * If not provided {@link LayoutOptions.textColor} is used.
+	 *
+	 * @defaultValue `undefined`
+	 */
+	textColor?: string;
+
+	/**
+	 * Show top and bottom corner labels only if entire text is visible.
+	 *
+	 * @defaultValue `false`
+	 */
 	entireTextOnly: boolean;
-	/** Indicates if this price scale visible. Could not be applied to overlay price scale */
+
+	/**
+	 * Indicates if this price scale visible. Ignored by overlay price scales.
+	 *
+	 * @defaultValue `true` for the right price scale and `false` for the left.
+	 * For the yield curve chart, the default is for the left scale to be visible.
+	 */
 	visible: boolean;
-	/** True value add a small horizontal ticks on price axis labels */
-	drawTicks: boolean;
+
+	/**
+	 * Draw small horizontal line on price axis labels.
+	 *
+	 * @defaultValue `false`
+	 */
+	ticksVisible: boolean;
+
+	/**
+	 * Define a minimum width for the price scale.
+	 * Note: This value will be exceeded if the
+	 * price scale needs more space to display it's contents.
+	 *
+	 * Setting a minimum width could be useful for ensuring that
+	 * multiple charts positioned in a vertical stack each have
+	 * an identical price scale width, or for plugins which
+	 * require a bit more space within the price scale pane.
+	 *
+	 * @defaultValue 0
+	 */
+	minimumWidth: number;
+
+	/**
+	 * Ensures that tick marks are always visible at the very top and bottom of the price scale,
+	 * regardless of the data range. When enabled, a tick mark will be drawn at both edges of the scale,
+	 * providing clear boundary indicators.
+	 *
+	 * @defaultValue false
+	 */
+	ensureEdgeTickMarksVisible: boolean;
+
+	/**
+	 * Tick mark label density on the price scale.
+	 * A higher value results in more spacing between tick marks, and thus fewer tick marks.
+	 * A lower value results in less spacing and more tick marks.
+	 *
+	 * @defaultValue `2.5`
+	 */
+	tickMarkDensity: number;
 }
 
 interface RangeCache {
@@ -111,11 +224,16 @@ type PriceTransformer = (price: BarPrice, baseValue: number) => number;
 const percentageFormatter = new PercentageFormatter();
 const defaultPriceFormatter = new PriceFormatter(100, 1);
 
+interface MarksCache {
+	marks: PriceMark[];
+	firstValueIsNull: boolean;
+}
+
 export class PriceScale {
 	private readonly _id: string;
 
 	private readonly _layoutOptions: LayoutOptions;
-	private readonly _localizationOptions: LocalizationOptions;
+	private readonly _localizationOptions: LocalizationOptionsBase;
 	private readonly _options: PriceScaleOptions;
 
 	private _height: number = 0;
@@ -124,6 +242,8 @@ export class PriceScale {
 	private _priceRange: PriceRangeImpl | null = null;
 	private _priceRangeSnapshot: PriceRangeImpl | null = null;
 	private _invalidatedForRange: RangeCache = { isValid: false, visibleBars: null };
+
+	private _isCustomPriceRange: boolean = false;
 
 	private _marginAbove: number = 0;
 	private _marginBelow: number = 0;
@@ -134,20 +254,30 @@ export class PriceScale {
 	private _modeChanged: Delegate<PriceScaleState, PriceScaleState> = new Delegate();
 
 	private _dataSources: IPriceDataSource[] = [];
+	private _formatterSource: IPriceDataSource | null = null;
 	private _cachedOrderedSources: IPriceDataSource[] | null = null;
 
-	private _marksCache: PriceMark[] | null = null;
+	private _marksCache: MarksCache | null = null;
 
 	private _scaleStartPoint: number | null = null;
 	private _scrollStartPoint: number | null = null;
-	private _formatter: IFormatter = defaultPriceFormatter;
+	private _formatter: IPriceFormatter = defaultPriceFormatter;
 
-	public constructor(id: string, options: PriceScaleOptions, layoutOptions: LayoutOptions, localizationOptions: LocalizationOptions) {
+	private _logFormula: LogFormula = logFormulaForPriceRange(null);
+	private _colorParser: ColorParser;
+
+	public constructor(id: string, options: PriceScaleOptions, layoutOptions: LayoutOptions, localizationOptions: LocalizationOptionsBase, colorParser: ColorParser) {
 		this._id = id;
 		this._options = options;
 		this._layoutOptions = layoutOptions;
 		this._localizationOptions = localizationOptions;
-		this._markBuilder = new PriceTickMarkBuilder(this, 100, this._coordinateToLogical.bind(this), this._logicalToCoordinate.bind(this));
+		this._colorParser = colorParser;
+		this._markBuilder = new PriceTickMarkBuilder(
+			this,
+			100,
+			this._coordinateToLogical.bind(this),
+			this._logicalToCoordinate.bind(this)
+		);
 	}
 
 	public id(): string {
@@ -174,7 +304,7 @@ export class PriceScale {
 				throw new Error(`Invalid top margin - expect value between 0 and 1, given=${top}`);
 			}
 
-			if (bottom < 0 || bottom > 1 || top + bottom > 1) {
+			if (bottom < 0 || bottom > 1) {
 				throw new Error(`Invalid bottom margin - expect value between 0 and 1, given=${bottom}`);
 			}
 
@@ -191,6 +321,10 @@ export class PriceScale {
 		return this._options.autoScale;
 	}
 
+	public isCustomPriceRange(): boolean {
+		return this._isCustomPriceRange;
+	}
+
 	public isLog(): boolean {
 		return this._options.mode === PriceScaleMode.Logarithmic;
 	}
@@ -201,6 +335,10 @@ export class PriceScale {
 
 	public isIndexedTo100(): boolean {
 		return this._options.mode === PriceScaleMode.IndexedTo100;
+	}
+
+	public getLogFormula(): LogFormula {
+		return this._logFormula;
 	}
 
 	public mode(): PriceScaleState {
@@ -231,8 +369,8 @@ export class PriceScale {
 
 		// define which scale converted from
 		if (oldMode.mode === PriceScaleMode.Logarithmic && newMode.mode !== oldMode.mode) {
-			if (canConvertPriceRangeFromLog(this._priceRange)) {
-				priceRange = convertPriceRangeFromLog(this._priceRange);
+			if (canConvertPriceRangeFromLog(this._priceRange, this._logFormula)) {
+				priceRange = convertPriceRangeFromLog(this._priceRange, this._logFormula);
 
 				if (priceRange !== null) {
 					this.setPriceRange(priceRange);
@@ -244,7 +382,7 @@ export class PriceScale {
 
 		// define which scale converted to
 		if (newMode.mode === PriceScaleMode.Logarithmic && newMode.mode !== oldMode.mode) {
-			priceRange = convertPriceRangeToLog(this._priceRange);
+			priceRange = convertPriceRangeToLog(this._priceRange, this._logFormula);
 
 			if (priceRange !== null) {
 				this.setPriceRange(priceRange);
@@ -316,6 +454,11 @@ export class PriceScale {
 
 		this._marksCache = null;
 		this._priceRange = newPriceRange;
+	}
+
+	public setCustomPriceRange(newPriceRange: PriceRangeImpl | null): void {
+		this.setPriceRange(newPriceRange);
+		this._toggleCustomPriceRange(newPriceRange !== null);
 	}
 
 	public isEmpty(): boolean {
@@ -439,22 +582,10 @@ export class PriceScale {
 	}
 
 	public orderedSources(): readonly IPriceDataSource[] {
-		if (this._cachedOrderedSources) {
-			return this._cachedOrderedSources;
+		if (!this._cachedOrderedSources) {
+			this._cachedOrderedSources = sortSources<IPriceDataSource>(this._dataSources);
 		}
 
-		let sources: IPriceDataSource[] = [];
-		for (let i = 0; i < this._dataSources.length; i++) {
-			const ds = this._dataSources[i];
-			if (ds.zorder() === null) {
-				ds.setZorder(i + 1);
-			}
-
-			sources.push(ds);
-		}
-
-		sources = sortSources(sources);
-		this._cachedOrderedSources = sources;
 		return this._cachedOrderedSources;
 	}
 
@@ -476,10 +607,13 @@ export class PriceScale {
 
 		this._dataSources.splice(index, 1);
 
-		if (this.isEmpty()) {
+		if (this._dataSources.length === 0) {
 			this.setMode({
 				autoScale: true,
 			});
+
+			// if no sources on price scale let's clear price range cache as well as enabling auto scale
+			this.setPriceRange(null);
 		}
 
 		this.updateFormatter();
@@ -509,15 +643,25 @@ export class PriceScale {
 	}
 
 	public marks(): PriceMark[] {
-		if (this._marksCache) {
-			return this._marksCache;
+		const firstValueIsNull = this.firstValue() === null;
+
+		// do not recalculate marks if firstValueIsNull is true because in this case we'll always get empty result
+		// this could happen in case when a series had some data and then you set empty data to it (in a simplified case)
+		// we could display an empty price scale, but this is not good from UX
+		// so in this case we need to keep an previous marks to display them on the scale
+		// as one of possible examples for this situation could be the following:
+		// let's say you have a study/indicator attached to a price scale and then you decide to stop it, i.e. remove its data because of its visibility
+		// a user will see the previous marks on the scale until you turn on your study back or remove it from the chart completely
+		if (this._marksCache !== null && (firstValueIsNull || this._marksCache.firstValueIsNull === firstValueIsNull)) {
+			return this._marksCache.marks;
 		}
 
 		this._markBuilder.rebuildTickMarks();
-		this._marksCache = this._markBuilder.marks();
+		const marks = this._markBuilder.marks();
+		this._marksCache = { marks, firstValueIsNull };
 		this._onMarksChanged.fire();
 
-		return this._marksCache;
+		return marks;
 	}
 
 	public onMarksChanged(): ISubscription {
@@ -633,7 +777,7 @@ export class PriceScale {
 		this._priceRangeSnapshot = null;
 	}
 
-	public formatter(): IFormatter {
+	public formatter(): IPriceFormatter {
 		if (!this._formatter) {
 			this.updateFormatter();
 		}
@@ -644,7 +788,7 @@ export class PriceScale {
 	public formatPrice(price: number, firstValue: number): string {
 		switch (this._options.mode) {
 			case PriceScaleMode.Percentage:
-				return this.formatter().format(toPercent(price, firstValue));
+				return this._formatPercentage(toPercent(price, firstValue));
 			case PriceScaleMode.IndexedTo100:
 				return this.formatter().format(toIndexedTo100(price, firstValue));
 			default:
@@ -655,6 +799,7 @@ export class PriceScale {
 	public formatLogical(logical: number): string {
 		switch (this._options.mode) {
 			case PriceScaleMode.Percentage:
+				return this._formatPercentage(logical);
 			case PriceScaleMode.IndexedTo100:
 				return this.formatter().format(logical);
 			default:
@@ -662,13 +807,24 @@ export class PriceScale {
 		}
 	}
 
+	public formatLogicalTickmarks(logicals: readonly number[]): string[] {
+		switch (this._options.mode) {
+			case PriceScaleMode.Percentage:
+				return this._formatPercentageTickmarks(logicals);
+			case PriceScaleMode.IndexedTo100:
+				return this.formatter().formatTickmarks(logicals);
+			default:
+				return this._formatTickmarks(logicals as BarPrice[]);
+		}
+	}
+
 	public formatPriceAbsolute(price: number): string {
-		return this._formatPrice(price as BarPrice, ensureNotNull(this._formatterSource()).formatter());
+		return this._formatPrice(price as BarPrice, ensureNotNull(this._formatterSource).formatter());
 	}
 
 	public formatPricePercentage(price: number, baseValue: number): string {
 		price = toPercent(price, baseValue);
-		return percentageFormatter.format(price);
+		return this._formatPercentage(price, percentageFormatter);
 	}
 
 	public sourcesForAutoScale(): readonly IPriceDataSource[] {
@@ -686,12 +842,30 @@ export class PriceScale {
 		this._dataSources.forEach((s: IPriceDataSource) => s.updateAllViews());
 	}
 
+	public hasVisibleEdgeMarks(): boolean {
+		return this._options.ensureEdgeTickMarksVisible && this.isAutoScale();
+	}
+
+	public getEdgeMarksPadding(): number {
+		return this.fontSize() / 2;
+	}
+
 	public updateFormatter(): void {
 		this._marksCache = null;
-		const formatterSource = this._formatterSource();
+
+		let zOrder = Infinity;
+		this._formatterSource = null;
+		// choose source with the lowest zorder
+		for (const source of this._dataSources) {
+			if (source.zorder() < zOrder) {
+				zOrder = source.zorder();
+				this._formatterSource = source;
+			}
+		}
+
 		let base = 100;
-		if (formatterSource !== null) {
-			base = Math.round(1 / formatterSource.minMove());
+		if (this._formatterSource !== null) {
+			base = Math.round(this._formatterSource.base());
 		}
 
 		this._formatter = defaultPriceFormatter;
@@ -702,9 +876,9 @@ export class PriceScale {
 			this._formatter = new PriceFormatter(100, 1);
 			base = 100;
 		} else {
-			if (formatterSource !== null) {
+			if (this._formatterSource !== null) {
 				// user
-				this._formatter = formatterSource.formatter();
+				this._formatter = this._formatterSource.formatter();
 			}
 		}
 
@@ -722,11 +896,16 @@ export class PriceScale {
 		this._cachedOrderedSources = null;
 	}
 
-	/**
-	 * Returns the source which will be used as "formatter source" (take minMove for formatter)
-	 */
-	private _formatterSource(): IPriceDataSource | null {
-		return this._dataSources[0] || null;
+	public minMove(): number {
+		return this._formatterSource === null || this.isPercentage() || this.isIndexedTo100() ? 1 : 1 / this._formatterSource.base();
+	}
+
+	public colorParser(): ColorParser {
+		return this._colorParser;
+	}
+
+	private _toggleCustomPriceRange(v: boolean): void {
+		this._isCustomPriceRange = v;
 	}
 
 	private _topMarginPx(): number {
@@ -758,7 +937,7 @@ export class PriceScale {
 			return 0 as Coordinate;
 		}
 
-		logical = this.isLog() && logical ? toLog(logical) : logical;
+		logical = this.isLog() && logical ? toLog(logical, this._logFormula) : logical;
 		const range = ensureNotNull(this.priceRange());
 		const invCoordinate = this._bottomMarginPx() +
 			(this.internalHeight() - 1) * (logical - range.minValue()) / range.length();
@@ -776,7 +955,7 @@ export class PriceScale {
 		const range = ensureNotNull(this.priceRange());
 		const logical = range.minValue() + range.length() *
 			((invCoordinate - this._bottomMarginPx()) / (this.internalHeight() - 1));
-		return this.isLog() ? fromLog(logical) : logical;
+		return this.isLog() ? fromLog(logical, this._logFormula) : logical;
 	}
 
 	private _onIsInvertedChanged(): void {
@@ -786,6 +965,10 @@ export class PriceScale {
 
 	// eslint-disable-next-line complexity
 	private _recalculatePriceRangeImpl(): void {
+		if (this.isCustomPriceRange() && !this.isAutoScale()) {
+			return;
+		}
+
 		const visibleBars = this._invalidatedForRange.visibleBars;
 		if (visibleBars === null) {
 			return;
@@ -798,6 +981,10 @@ export class PriceScale {
 		let marginBelow = 0;
 
 		for (const source of sources) {
+			if (!source.visible()) {
+				continue;
+			}
+
 			const firstValue = source.firstValue();
 			if (firstValue === null) {
 				continue;
@@ -809,7 +996,7 @@ export class PriceScale {
 			if (sourceRange !== null) {
 				switch (this._options.mode) {
 					case PriceScaleMode.Logarithmic:
-						sourceRange = convertPriceRangeToLog(sourceRange);
+						sourceRange = convertPriceRangeToLog(sourceRange, this._logFormula);
 						break;
 					case PriceScaleMode.Percentage:
 						sourceRange = toPercentRange(sourceRange, firstValue.value);
@@ -829,10 +1016,15 @@ export class PriceScale {
 					const margins = autoScaleInfo.margins();
 					if (margins !== null) {
 						marginAbove = Math.max(marginAbove, margins.above);
-						marginBelow = Math.max(marginAbove, margins.below);
+						marginBelow = Math.max(marginBelow, margins.below);
 					}
 				}
 			}
+		}
+
+		if (this.hasVisibleEdgeMarks()) {
+			marginAbove = Math.max(marginAbove, this.getEdgeMarksPadding());
+			marginBelow = Math.max(marginBelow, this.getEdgeMarksPadding());
 		}
 
 		if (marginAbove !== this._marginAbove || marginBelow !== this._marginBelow) {
@@ -845,13 +1037,32 @@ export class PriceScale {
 		if (priceRange !== null) {
 			// keep current range is new is empty
 			if (priceRange.minValue() === priceRange.maxValue()) {
-				const formatterSource = this._formatterSource();
-				const minMove = formatterSource === null || this.isPercentage() || this.isIndexedTo100() ? 1 : formatterSource.minMove();
-
 				// if price range is degenerated to 1 point let's extend it by 10 min move values
 				// to avoid incorrect range and empty (blank) scale (in case of min tick much greater than 1)
-				const extendValue = 5 * minMove;
+				const extendValue = 5 * this.minMove();
+
+				if (this.isLog()) {
+					priceRange = convertPriceRangeFromLog(priceRange, this._logFormula);
+				}
+
 				priceRange = new PriceRangeImpl(priceRange.minValue() - extendValue, priceRange.maxValue() + extendValue);
+
+				if (this.isLog()) {
+					priceRange = convertPriceRangeToLog(priceRange, this._logFormula);
+				}
+			}
+
+			if (this.isLog()) {
+				const rawRange = convertPriceRangeFromLog(priceRange, this._logFormula);
+				const newLogFormula = logFormulaForPriceRange(rawRange);
+				if (!logFormulasAreSame(newLogFormula, this._logFormula)) {
+					const rawSnapshot = this._priceRangeSnapshot !== null ? convertPriceRangeFromLog(this._priceRangeSnapshot, this._logFormula) : null;
+					this._logFormula = newLogFormula;
+					priceRange = convertPriceRangeToLog(rawRange, newLogFormula);
+					if (rawSnapshot !== null) {
+						this._priceRangeSnapshot = convertPriceRangeToLog(rawSnapshot, newLogFormula);
+					}
+				}
 			}
 
 			this.setPriceRange(priceRange);
@@ -859,10 +1070,9 @@ export class PriceScale {
 			// reset empty to default
 			if (this._priceRange === null) {
 				this.setPriceRange(new PriceRangeImpl(-0.5, 0.5));
+				this._logFormula = logFormulaForPriceRange(null);
 			}
 		}
-
-		this._invalidatedForRange.isValid = true;
 	}
 
 	private _getCoordinateTransformer(): PriceTransformer | null {
@@ -871,21 +1081,57 @@ export class PriceScale {
 		} else if (this.isIndexedTo100()) {
 			return toIndexedTo100;
 		} else if (this.isLog()) {
-			return toLog;
+			return (price: number) => toLog(price, this._logFormula);
 		}
 
 		return null;
 	}
 
-	private _formatPrice(price: BarPrice, fallbackFormatter?: IFormatter): string {
-		if (this._localizationOptions.priceFormatter === undefined) {
+	private _formatValue(value: BarPrice | number, formatter: PriceFormatterFn | undefined, fallbackFormatter?: IPriceFormatter): string {
+		if (formatter === undefined) {
 			if (fallbackFormatter === undefined) {
 				fallbackFormatter = this.formatter();
 			}
-
-			return fallbackFormatter.format(price);
+			return fallbackFormatter.format(value);
 		}
 
-		return this._localizationOptions.priceFormatter(price);
+		return formatter(value as BarPrice);
+	}
+
+	private _formatValues(values: readonly (BarPrice | number)[], formatter: TickmarksPriceFormatterFn | undefined, fallbackFormatter?: IPriceFormatter): string[] {
+		if (formatter === undefined) {
+			if (fallbackFormatter === undefined) {
+				fallbackFormatter = this.formatter();
+			}
+			return fallbackFormatter.formatTickmarks(values);
+		}
+
+		return formatter(values as BarPrice[]);
+	}
+
+	private _formatPrice(price: BarPrice, fallbackFormatter?: IPriceFormatter): string {
+		return this._formatValue(price, this._localizationOptions.priceFormatter, fallbackFormatter);
+	}
+
+	private _formatTickmarks(prices: readonly BarPrice[], fallbackFormatter?: IPriceFormatter): string[] {
+		const priceFormatter = this._localizationOptions.priceFormatter;
+		return this._formatValues(
+			prices,
+			this._localizationOptions.tickmarksPriceFormatter ?? (priceFormatter ? (values: readonly BarPrice[]) => values.map(priceFormatter) : undefined),
+			fallbackFormatter
+		);
+	}
+
+	private _formatPercentage(percentage: number, fallbackFormatter?: IPriceFormatter): string {
+		return this._formatValue(percentage, this._localizationOptions.percentageFormatter, fallbackFormatter);
+	}
+
+	private _formatPercentageTickmarks(percentages: readonly number[], fallbackFormatter?: IPriceFormatter): string[] {
+		const tickmarksPercentageFormatter = this._localizationOptions.percentageFormatter;
+		return this._formatValues(
+			percentages,
+			this._localizationOptions.tickmarksPercentageFormatter ?? (tickmarksPercentageFormatter ? (values: readonly number[]) => values.map(tickmarksPercentageFormatter) : undefined),
+			fallbackFormatter
+		);
 	}
 }

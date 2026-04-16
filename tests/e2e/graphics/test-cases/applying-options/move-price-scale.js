@@ -13,12 +13,13 @@ function generateData() {
 }
 
 function runTestCase(container) {
-	const chart = LightweightCharts.createChart(container, {
+	const chart = window.chart = LightweightCharts.createChart(container, {
 		rightPriceScale: { visible: true },
 		leftPriceScale: { visible: false },
+		layout: { attributionLogo: false },
 	});
 
-	const mainSeries = chart.addLineSeries({
+	const mainSeries = chart.addSeries(LightweightCharts.LineSeries, {
 		lineWidth: 1,
 		color: '#ff0000',
 		priceScaleId: 'right',

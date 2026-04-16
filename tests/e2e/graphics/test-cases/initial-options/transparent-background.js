@@ -14,13 +14,17 @@ function generateData() {
 }
 
 function runTestCase(container) {
-	const chart = LightweightCharts.createChart(container, {
+	const chart = window.chart = LightweightCharts.createChart(container, {
 		layout: {
-			backgroundColor: 'rgba(80, 80, 80, 0.5)',
+			background: {
+				type: LightweightCharts.ColorType.Solid,
+				color: 'rgba(80, 80, 80, 0.5)',
+			},
+			attributionLogo: false,
 		},
 	});
 
-	const series = chart.addLineSeries();
+	const series = chart.addSeries(LightweightCharts.LineSeries);
 
 	series.setData(generateData());
 

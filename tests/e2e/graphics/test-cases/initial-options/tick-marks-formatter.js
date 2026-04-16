@@ -18,7 +18,7 @@ function getData() {
 }
 
 function runTestCase(container) {
-	const chart = LightweightCharts.createChart(container, {
+	const chart = window.chart = LightweightCharts.createChart(container, {
 		timeScale: {
 			timeVisible: true,
 			secondsVisible: true,
@@ -47,9 +47,10 @@ function runTestCase(container) {
 				throw new Error('unhandled tick mark type ' + tickMarkType);
 			},
 		},
+		layout: { attributionLogo: false },
 	});
 
-	const firstSeries = chart.addLineSeries();
+	const firstSeries = chart.addSeries(LightweightCharts.LineSeries);
 	firstSeries.setData(getData());
 	chart.timeScale().fitContent();
 }

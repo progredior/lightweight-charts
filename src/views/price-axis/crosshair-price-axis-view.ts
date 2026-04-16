@@ -1,6 +1,4 @@
-import { generateContrastColors } from '../../helpers/color';
-
-import { Crosshair, CrosshairPriceAndCoordinate } from '../../model/crosshair';
+import { Crosshair, CrosshairMode, CrosshairPriceAndCoordinate } from '../../model/crosshair';
 import { PriceScale } from '../../model/price-scale';
 import { PriceAxisViewRendererCommonData, PriceAxisViewRendererData } from '../../renderers/iprice-axis-view-renderer';
 
@@ -26,6 +24,10 @@ export class CrosshairPriceAxisView extends PriceAxisView {
 		commonRendererData: PriceAxisViewRendererCommonData
 	): void {
 		axisRendererData.visible = false;
+		if (this._source.options().mode === CrosshairMode.Hidden) {
+			return;
+		}
+
 		const options = this._source.options().horzLine;
 		if (!options.labelVisible) {
 			return;
@@ -36,9 +38,14 @@ export class CrosshairPriceAxisView extends PriceAxisView {
 			return;
 		}
 
-		const colors = generateContrastColors(options.labelBackgroundColor);
+		const colors = this._priceScale.colorParser().generateContrastColors(options.labelBackgroundColor);
 		commonRendererData.background = colors.background;
-		commonRendererData.color = colors.foreground;
+		axisRendererData.color = colors.foreground;
+
+		const additionalPadding = 2 / 12 * this._priceScale.fontSize();
+
+		commonRendererData.additionalPaddingTop = additionalPadding;
+		commonRendererData.additionalPaddingBottom = additionalPadding;
 
 		const value = this._valueProvider(this._priceScale);
 		commonRendererData.coordinate = value.coordinate;

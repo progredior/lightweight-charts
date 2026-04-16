@@ -12,13 +12,16 @@ import { CrosshairTimeAxisView } from '../views/time-axis/crosshair-time-axis-vi
 import { ITimeAxisView } from '../views/time-axis/itime-axis-view';
 
 import { BarPrice } from './bar';
-import { ChartModel } from './chart-model';
+import { IChartModelBase } from './chart-model';
 import { Coordinate } from './coordinate';
 import { DataSource } from './data-source';
+import { InternalHorzScaleItem } from './ihorz-scale-behavior';
+import { ISeries } from './iseries';
 import { Pane } from './pane';
+import { MismatchDirection } from './plot-list';
 import { PriceScale } from './price-scale';
-import { Series } from './series';
-import { TimePoint, TimePointIndex } from './time-data';
+import { SeriesType } from './series-options';
+import { TimePointIndex } from './time-data';
 
 export interface CrosshairPriceAndCoordinate {
 	price: number;
@@ -26,47 +29,111 @@ export interface CrosshairPriceAndCoordinate {
 }
 
 export interface CrosshairTimeAndCoordinate {
-	time: TimePoint | null;
+	time: InternalHorzScaleItem;
 	coordinate: number;
 }
 
 export type PriceAndCoordinateProvider = (priceScale: PriceScale) => CrosshairPriceAndCoordinate;
-export type TimeAndCoordinateProvider = () => CrosshairTimeAndCoordinate;
+export type TimeAndCoordinateProvider = () => CrosshairTimeAndCoordinate | null;
 
 /**
- * Enum of possible crosshair behavior modes.
- * Normal means that the crosshair always follows the pointer.
- * Magnet means that the vertical line of the crosshair follows the pointer, while the horizontal line is placed on the corresponding series point.
+ * Represents the crosshair mode.
  */
 export const enum CrosshairMode {
+	/**
+	 * This mode allows crosshair to move freely on the chart.
+	 */
 	Normal,
+	/**
+	 * This mode sticks crosshair's horizontal line to the price value of a single-value series or to the close price of OHLC-based series.
+	 */
 	Magnet,
+	/**
+	 * This mode disables rendering of the crosshair.
+	 */
+	Hidden,
+	/**
+	 * This mode sticks crosshair's horizontal line to the price value of a single-value series or to the open/high/low/close price of OHLC-based series.
+	 */
+	MagnetOHLC,
 }
 
 /** Structure describing a crosshair line (vertical or horizontal) */
 export interface CrosshairLineOptions {
-	/** Color of a certain crosshair line */
+	/**
+	 * Crosshair line color.
+	 *
+	 * @defaultValue `'#758696'`
+	 */
 	color: string;
-	/** Width of a certain crosshair line and corresponding scale label */
+
+	/**
+	 * Crosshair line width.
+	 *
+	 * @defaultValue `1`
+	 */
 	width: LineWidth;
-	/** Style of a certain crosshair line */
+
+	/**
+	 * Crosshair line style.
+	 *
+	 * @defaultValue {@link LineStyle.LargeDashed}
+	 */
 	style: LineStyle;
-	/** Visibility of a certain crosshair line */
+
+	/**
+	 * Display the crosshair line.
+	 *
+	 * Note that disabling crosshair lines does not disable crosshair marker on Line and Area series.
+	 * It can be disabled by using `crosshairMarkerVisible` option of a relevant series.
+	 *
+	 * @see {@link LineStyleOptions.crosshairMarkerVisible}
+	 * @see {@link AreaStyleOptions.crosshairMarkerVisible}
+	 * @see {@link BaselineStyleOptions.crosshairMarkerVisible}
+	 * @defaultValue `true`
+	 */
 	visible: boolean;
-	/** Visibility of corresponding scale label */
+
+	/**
+	 * Display the crosshair label on the relevant scale.
+	 *
+	 * @defaultValue `true`
+	 */
 	labelVisible: boolean;
-	/** Background color of corresponding scale label */
+
+	/**
+	 * Crosshair label background color.
+	 *
+	 * @defaultValue `'#4c525e'`
+	 */
 	labelBackgroundColor: string;
 }
 
 /** Structure describing crosshair options  */
 export interface CrosshairOptions {
-	/** Crosshair mode */
+	/**
+	 * Crosshair mode
+	 *
+	 * @defaultValue {@link CrosshairMode.Magnet}
+	 */
 	mode: CrosshairMode;
-	/** Options of the crosshair vertical line */
+
+	/**
+	 * Vertical line options.
+	 */
 	vertLine: CrosshairLineOptions;
-	/** Options of the crosshair horizontal line */
+
+	/**
+	 * Horizontal line options.
+	 */
 	horzLine: CrosshairLineOptions;
+
+	/**
+	 * If set to `true`, the crosshair will not snap to the data points of hidden series.
+	 *
+	 * @defaultValue `false`
+	 */
+	doNotSnapToHiddenSeriesIndices: boolean;
 }
 
 type RawPriceProvider = () => BarPrice;
@@ -77,27 +144,26 @@ export class Crosshair extends DataSource {
 	private _pane: Pane | null = null;
 	private _price: number = NaN;
 	private _index: TimePointIndex = 0 as TimePointIndex;
-	private _visible: boolean = true;
-	private readonly _model: ChartModel;
+	private _visible: boolean = false; // initially the crosshair should not be visible, until the user interacts.
+	private readonly _model: IChartModelBase;
 	private _priceAxisViews: Map<PriceScale, CrosshairPriceAxisView> = new Map();
 	private readonly _timeAxisView: CrosshairTimeAxisView;
-	private readonly _markersPaneView: CrosshairMarksPaneView;
 	private _subscribed: boolean = false;
 	private readonly _currentPosPriceProvider: PriceAndCoordinateProvider;
 	private readonly _options: CrosshairOptions;
-	private readonly _paneView: CrosshairPaneView;
 
+	private _crosshairPaneViewCache: WeakMap<Pane, CrosshairPaneView> = new WeakMap();
+	private readonly _markersPaneViewCache: WeakMap<Pane, CrosshairMarksPaneView> = new WeakMap();
 	private _x: Coordinate = NaN as Coordinate;
 	private _y: Coordinate = NaN as Coordinate;
 
 	private _originX: Coordinate = NaN as Coordinate;
 	private _originY: Coordinate = NaN as Coordinate;
 
-	public constructor(model: ChartModel, options: CrosshairOptions) {
+	public constructor(model: IChartModelBase, options: CrosshairOptions) {
 		super();
 		this._model = model;
 		this._options = options;
-		this._markersPaneView = new CrosshairMarksPaneView(model, this);
 
 		const valuePriceProvider = (rawPriceProvider: RawPriceProvider, rawCoordinateProvider: RawCoordinateProvider) => {
 			return (priceScale: PriceScale) => {
@@ -117,9 +183,14 @@ export class Crosshair extends DataSource {
 
 		const valueTimeProvider = (rawIndexProvider: RawIndexProvider, rawCoordinateProvider: RawCoordinateProvider) => {
 			return () => {
+				const time = this._model.timeScale().indexToTime(rawIndexProvider());
+				const coordinate = rawCoordinateProvider();
+				if (!time || !Number.isFinite(coordinate)) {
+					return null;
+				}
 				return {
-					time: this._model.timeScale().indexToTime(rawIndexProvider()),
-					coordinate: rawCoordinateProvider(),
+					time,
+					coordinate,
 				};
 			};
 		};
@@ -136,7 +207,6 @@ export class Crosshair extends DataSource {
 		);
 
 		this._timeAxisView = new CrosshairTimeAxisView(this, model, currentPosTimeProvider);
-		this._paneView = new CrosshairPaneView(this);
 	}
 
 	public options(): Readonly<CrosshairOptions> {
@@ -183,7 +253,7 @@ export class Crosshair extends DataSource {
 		return this._y;
 	}
 
-	public visible(): boolean {
+	public override visible(): boolean {
 		return this._visible;
 	}
 
@@ -197,10 +267,66 @@ export class Crosshair extends DataSource {
 		this._pane = null;
 
 		this.clearOriginCoord();
+		this.updateAllViews();
+	}
+
+	public snapToVisibleSeriesIfNeeded(index: TimePointIndex): TimePointIndex {
+		if (!this._options.doNotSnapToHiddenSeriesIndices) {
+			return index;
+		}
+
+		const model = this._model;
+		const timeScale = model.timeScale();
+
+		let closestLeftIndex: TimePointIndex | null = null;
+		let closestRightIndex: TimePointIndex | null = null;
+		for (const series of model.visibleSerieses()) {
+			const leftResult = series.bars().search(index, MismatchDirection.NearestLeft);
+			if (leftResult) {
+				if (leftResult.index === index) {
+					return index; // already snapped
+				}
+
+				if (closestLeftIndex === null || leftResult.index > closestLeftIndex) {
+					closestLeftIndex = leftResult.index;
+				}
+			}
+
+			const rightResult = series.bars().search(index, MismatchDirection.NearestRight);
+			if (rightResult) {
+				if (rightResult.index === index) {
+					return index; // already snapped
+				}
+
+				if (closestRightIndex === null || rightResult.index < closestRightIndex) {
+					closestRightIndex = rightResult.index;
+				}
+			}
+		}
+
+		const candidates = [closestLeftIndex, closestRightIndex].filter(notNull);
+		if (candidates.length === 0) {
+			return index;
+		}
+
+		const x = timeScale.indexToCoordinate(index);
+		const distances = candidates.map((i: TimePointIndex) => Math.abs(x - timeScale.indexToCoordinate(i)));
+		const minDistanceIndex = distances.indexOf(Math.min(...distances));
+		return candidates[minDistanceIndex];
 	}
 
 	public paneViews(pane: Pane): readonly IPaneView[] {
-		return this._pane !== null ? [this._paneView, this._markersPaneView] : [];
+		let crosshairPaneView = this._crosshairPaneViewCache.get(pane);
+		if (!crosshairPaneView) {
+			crosshairPaneView = new CrosshairPaneView(this, pane);
+			this._crosshairPaneViewCache.set(pane, crosshairPaneView);
+		}
+		let markersPaneView = this._markersPaneViewCache.get(pane);
+		if (!markersPaneView) {
+			markersPaneView = new CrosshairMarksPaneView(this._model, this, pane);
+			this._markersPaneViewCache.set(pane, markersPaneView);
+		}
+		return [crosshairPaneView, markersPaneView];
 	}
 
 	public horzLineVisible(pane: Pane): boolean {
@@ -211,7 +337,7 @@ export class Crosshair extends DataSource {
 		return this._options.vertLine.visible;
 	}
 
-	public priceAxisViews(pane: Pane, priceScale: PriceScale): IPriceAxisView[] {
+	public override priceAxisViews(pane: Pane, priceScale: PriceScale): IPriceAxisView[] {
 		if (!this._visible || this._pane !== pane) {
 			this._priceAxisViews.clear();
 		}
@@ -224,7 +350,7 @@ export class Crosshair extends DataSource {
 		return views;
 	}
 
-	public timeAxisViews(): readonly ITimeAxisView[] {
+	public override timeAxisViews(): readonly ITimeAxisView[] {
 		return this._visible ? [this._timeAxisView] : [];
 	}
 
@@ -233,10 +359,12 @@ export class Crosshair extends DataSource {
 	}
 
 	public updateAllViews(): void {
-		this._paneView.update();
+		this._model.panes().forEach((pane: Pane) => {
+			this._crosshairPaneViewCache.get(pane)?.update();
+			this._markersPaneViewCache.get(pane)?.update();
+		});
 		this._priceAxisViews.forEach((value: PriceAxisView) => value.update());
 		this._timeAxisView.update();
-		this._markersPaneView.update();
 	}
 
 	private _priceScaleByPane(pane: Pane): PriceScale | null {
@@ -280,7 +408,7 @@ export class Crosshair extends DataSource {
 
 	private _setIndexToLastSeriesBarIndex(): void {
 		const lastIndexes = this._model.serieses()
-			.map((s: Series) => s.bars().lastIndex())
+			.map((s: ISeries<SeriesType>) => s.bars().lastIndex())
 			.filter(notNull);
 		const lastBarIndex = (lastIndexes.length === 0) ? null : (Math.max(...lastIndexes) as TimePointIndex);
 		this._index = lastBarIndex !== null ? lastBarIndex : NaN as TimePointIndex;

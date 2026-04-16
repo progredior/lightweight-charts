@@ -1,16 +1,16 @@
 import { makeFont } from '../helpers/make-font';
 
-import { ChartModel } from '../model/chart-model';
+import { IChartModelBase } from '../model/chart-model';
 
 import { PriceAxisViewRendererOptions } from './iprice-axis-view-renderer';
 
 const enum RendererConstants {
 	BorderSize = 1,
-	TickLength = 4,
+	TickLength = 5,
 }
 
 export class PriceAxisRendererOptionsProvider {
-	private readonly _chartModel: ChartModel;
+	private readonly _chartModel: IChartModelBase;
 
 	private readonly _rendererOptions: PriceAxisViewRendererOptions = {
 		borderSize: RendererConstants.BorderSize,
@@ -19,6 +19,7 @@ export class PriceAxisRendererOptionsProvider {
 		font: '',
 		fontFamily: '',
 		color: '',
+		paneBackgroundColor: '',
 		paddingBottom: 0,
 		paddingInner: 0,
 		paddingOuter: 0,
@@ -26,7 +27,7 @@ export class PriceAxisRendererOptionsProvider {
 		baselineOffset: 0,
 	};
 
-	public constructor(chartModel: ChartModel) {
+	public constructor(chartModel: IChartModelBase) {
 		this._chartModel = chartModel;
 	}
 
@@ -40,30 +41,32 @@ export class PriceAxisRendererOptionsProvider {
 			rendererOptions.fontSize = currentFontSize;
 			rendererOptions.fontFamily = currentFontFamily;
 			rendererOptions.font = makeFont(currentFontSize, currentFontFamily);
-			rendererOptions.paddingTop = Math.floor(currentFontSize / 3.5);
+			rendererOptions.paddingTop = 2.5 / 12 * currentFontSize; // 2.5 px for 12px font
 			rendererOptions.paddingBottom = rendererOptions.paddingTop;
-			rendererOptions.paddingInner = Math.max(
-				Math.ceil(currentFontSize / 2 - rendererOptions.tickLength / 2),
-				0
-			);
-			rendererOptions.paddingOuter = Math.ceil(currentFontSize / 2 + rendererOptions.tickLength / 2);
-			rendererOptions.baselineOffset = Math.round(currentFontSize / 10);
+			rendererOptions.paddingInner = currentFontSize / 12 * rendererOptions.tickLength;
+			rendererOptions.paddingOuter = currentFontSize / 12 * rendererOptions.tickLength;
+			rendererOptions.baselineOffset = 0;
 		}
 
 		rendererOptions.color = this._textColor();
+		rendererOptions.paneBackgroundColor = this._paneBackgroundColor();
 
 		return this._rendererOptions;
 	}
 
 	private _textColor(): string {
-		return this._chartModel.options().layout.textColor;
+		return this._chartModel.options()['layout'].textColor;
+	}
+
+	private _paneBackgroundColor(): string {
+		return this._chartModel.backgroundTopColor();
 	}
 
 	private _fontSize(): number {
-		return this._chartModel.options().layout.fontSize;
+		return this._chartModel.options()['layout'].fontSize;
 	}
 
 	private _fontFamily(): string {
-		return this._chartModel.options().layout.fontFamily;
+		return this._chartModel.options()['layout'].fontFamily;
 	}
 }

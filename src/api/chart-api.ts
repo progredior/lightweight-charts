@@ -1,49 +1,48 @@
+/// <reference types="_build-time-constants" />
 import { ChartWidget, MouseEventParamsImpl, MouseEventParamsImplSupplier } from '../gui/chart-widget';
 
-import { ensureDefined } from '../helpers/assertions';
+import { assert, ensure, ensureDefined } from '../helpers/assertions';
 import { Delegate } from '../helpers/delegate';
 import { warn } from '../helpers/logger';
 import { clone, DeepPartial, isBoolean, merge } from '../helpers/strict-type-checks';
 
-import { BarPrice, BarPrices } from '../model/bar';
-import { ChartOptions, ChartOptionsInternal } from '../model/chart-model';
+import { ChartOptionsImpl, ChartOptionsInternal } from '../model/chart-model';
+import { CrosshairMode } from '../model/crosshair';
+import { DataUpdatesConsumer, isFulfilledData, SeriesDataItemTypeMap, WhitespaceData } from '../model/data-consumer';
+import { DataLayer, DataUpdateResponse, SeriesChanges } from '../model/data-layer';
+import { CustomData, ICustomSeriesPaneView } from '../model/icustom-series';
+import { IHorzScaleBehavior } from '../model/ihorz-scale-behavior';
+import { Pane } from '../model/pane';
 import { Series } from '../model/series';
+import { SeriesPlotRow } from '../model/series-data';
 import {
-	AreaSeriesOptions,
-	AreaSeriesPartialOptions,
-	BarSeriesOptions,
-	BarSeriesPartialOptions,
-	CandlestickSeriesOptions,
-	CandlestickSeriesPartialOptions,
+	CandlestickStyleOptions,
+	CustomSeriesOptions,
+	CustomSeriesPartialOptions,
 	fillUpDownCandlesticksColors,
-	HistogramSeriesOptions,
-	HistogramSeriesPartialOptions,
-	LineSeriesOptions,
-	LineSeriesPartialOptions,
 	precisionByMinMove,
 	PriceFormat,
 	PriceFormatBuiltIn,
+	SeriesOptionsMap,
+	SeriesPartialOptions,
+	SeriesPartialOptionsMap,
 	SeriesType,
 } from '../model/series-options';
+import { createCustomSeriesDefinition } from '../model/series/custom-series';
+import { isSeriesDefinition, SeriesDefinition } from '../model/series/series-def';
+import { Logical } from '../model/time-data';
 
-import { CandlestickSeriesApi } from './candlestick-series-api';
-import { DataUpdatesConsumer, SeriesDataItemTypeMap } from './data-consumer';
-import { DataLayer, DataUpdateResponse, SeriesChanges } from './data-layer';
-import { IChartApi, MouseEventHandler, MouseEventParams } from './ichart-api';
+import { getSeriesDataCreator } from './get-series-data-creator';
+import { HoveredInfo, IChartApiBase, MouseEventHandler, MouseEventParams, PaneSize } from './ichart-api';
+import { IPaneApi } from './ipane-api';
 import { IPriceScaleApi } from './iprice-scale-api';
 import { ISeriesApi } from './iseries-api';
 import { ITimeScaleApi } from './itime-scale-api';
 import { chartOptionsDefaults } from './options/chart-options-defaults';
-import {
-	areaStyleDefaults,
-	barStyleDefaults,
-	candlestickStyleDefaults,
-	histogramStyleDefaults,
-	lineStyleDefaults,
-	seriesOptionsDefaults,
-} from './options/series-options-defaults';
+import { seriesOptionsDefaults } from './options/series-options-defaults';
+import { PaneApi } from './pane-api';
 import { PriceScaleApi } from './price-scale-api';
-import { migrateOptions, SeriesApi } from './series-api';
+import { SeriesApi } from './series-api';
 import { TimeScaleApi } from './time-scale-api';
 
 function patchPriceFormat(priceFormat?: DeepPartial<PriceFormat>): void {
@@ -56,11 +55,14 @@ function patchPriceFormat(priceFormat?: DeepPartial<PriceFormat>): void {
 	}
 }
 
-function migrateHandleScaleScrollOptions(options: DeepPartial<ChartOptions>): void {
-	if (isBoolean(options.handleScale)) {
-		const handleScale = options.handleScale;
-		options.handleScale = {
-			axisDoubleClickReset: handleScale,
+function migrateHandleScaleScrollOptions<HorzScaleItem>(options: DeepPartial<ChartOptionsImpl<HorzScaleItem>>): void {
+	if (isBoolean(options['handleScale'])) {
+		const handleScale = options['handleScale'];
+		options['handleScale'] = {
+			axisDoubleClickReset: {
+				time: handleScale,
+				price: handleScale,
+			},
 			axisPressedMouseMove: {
 				time: handleScale,
 				price: handleScale,
@@ -68,17 +70,25 @@ function migrateHandleScaleScrollOptions(options: DeepPartial<ChartOptions>): vo
 			mouseWheel: handleScale,
 			pinch: handleScale,
 		};
-	} else if (options.handleScale !== undefined && isBoolean(options.handleScale.axisPressedMouseMove)) {
-		const axisPressedMouseMove = options.handleScale.axisPressedMouseMove;
-		options.handleScale.axisPressedMouseMove = {
-			time: axisPressedMouseMove,
-			price: axisPressedMouseMove,
-		};
+	} else if (options['handleScale'] !== undefined) {
+		const { axisPressedMouseMove, axisDoubleClickReset } = options['handleScale'];
+		if (isBoolean(axisPressedMouseMove)) {
+			options['handleScale'].axisPressedMouseMove = {
+				time: axisPressedMouseMove,
+				price: axisPressedMouseMove,
+			};
+		}
+		if (isBoolean(axisDoubleClickReset)) {
+			options['handleScale'].axisDoubleClickReset = {
+				time: axisDoubleClickReset,
+				price: axisDoubleClickReset,
+			};
+		}
 	}
 
-	const handleScroll = options.handleScroll;
+	const handleScroll = options['handleScroll'];
 	if (isBoolean(handleScroll)) {
-		options.handleScroll = {
+		options['handleScroll'] = {
 			horzTouchDrag: handleScroll,
 			vertTouchDrag: handleScroll,
 			mouseWheel: handleScroll,
@@ -87,78 +97,50 @@ function migrateHandleScaleScrollOptions(options: DeepPartial<ChartOptions>): vo
 	}
 }
 
-function migratePriceScaleOptions(options: DeepPartial<ChartOptions>): void {
-	/* eslint-disable deprecation/deprecation */
-	if (options.priceScale) {
-		warn('"priceScale" option has been deprecated, use "leftPriceScale", "rightPriceScale" and "overlayPriceScales" instead');
-
-		options.leftPriceScale = options.leftPriceScale || {};
-		options.rightPriceScale = options.rightPriceScale || {};
-
-		const position = options.priceScale.position;
-		delete options.priceScale.position;
-
-		options.leftPriceScale = merge(options.leftPriceScale, options.priceScale);
-		options.rightPriceScale = merge(options.rightPriceScale, options.priceScale);
-
-		if (position === 'left') {
-			options.leftPriceScale.visible = true;
-			options.rightPriceScale.visible = false;
-		}
-		if (position === 'right') {
-			options.leftPriceScale.visible = false;
-			options.rightPriceScale.visible = true;
-		}
-		if (position === 'none') {
-			options.leftPriceScale.visible = false;
-			options.rightPriceScale.visible = false;
-		}
-		// copy defaults for overlays
-		options.overlayPriceScales = options.overlayPriceScales || {};
-		if (options.priceScale.invertScale !== undefined) {
-			options.overlayPriceScales.invertScale = options.priceScale.invertScale;
-		}
-		// do not migrate mode for backward compatibility
-		if (options.priceScale.scaleMargins !== undefined) {
-			options.overlayPriceScales.scaleMargins = options.priceScale.scaleMargins;
-		}
-	}
-	/* eslint-enable deprecation/deprecation */
-}
-
-function toInternalOptions(options: DeepPartial<ChartOptions>): DeepPartial<ChartOptionsInternal> {
+function toInternalOptions<HorzScaleItem>(options: DeepPartial<ChartOptionsImpl<HorzScaleItem>>): DeepPartial<ChartOptionsInternal<HorzScaleItem>> {
 	migrateHandleScaleScrollOptions(options);
-	migratePriceScaleOptions(options);
 
-	return options as DeepPartial<ChartOptionsInternal>;
+	return options as DeepPartial<ChartOptionsInternal<HorzScaleItem>>;
 }
 
-export interface IPriceScaleApiProvider {
-	priceScale(id: string): IPriceScaleApi;
-}
+export type IPriceScaleApiProvider<HorzScaleItem> = Pick<IChartApiBase<HorzScaleItem>, 'priceScale'>;
 
-export class ChartApi implements IChartApi, IPriceScaleApiProvider, DataUpdatesConsumer<SeriesType> {
-	private _chartWidget: ChartWidget;
-	private _dataLayer: DataLayer = new DataLayer();
-	private readonly _seriesMap: Map<SeriesApi<SeriesType>, Series> = new Map();
-	private readonly _seriesMapReversed: Map<Series, SeriesApi<SeriesType>> = new Map();
+export class ChartApi<HorzScaleItem> implements IChartApiBase<HorzScaleItem>, DataUpdatesConsumer<SeriesType, HorzScaleItem> {
+	protected readonly _horzScaleBehavior: IHorzScaleBehavior<HorzScaleItem>;
 
-	private readonly _clickedDelegate: Delegate<MouseEventParams> = new Delegate();
-	private readonly _crosshairMovedDelegate: Delegate<MouseEventParams> = new Delegate();
+	private _chartWidget: ChartWidget<HorzScaleItem>;
+	private _dataLayer: DataLayer<HorzScaleItem>;
+	private readonly _seriesMap: Map<SeriesApi<SeriesType, HorzScaleItem>, Series<SeriesType>> = new Map();
+	private readonly _seriesMapReversed: Map<Series<SeriesType>, SeriesApi<SeriesType, HorzScaleItem>> = new Map();
 
-	private readonly _timeScaleApi: TimeScaleApi;
+	private readonly _clickedDelegate: Delegate<MouseEventParams<HorzScaleItem>> = new Delegate();
+	private readonly _dblClickedDelegate: Delegate<MouseEventParams<HorzScaleItem>> = new Delegate();
+	private readonly _crosshairMovedDelegate: Delegate<MouseEventParams<HorzScaleItem>> = new Delegate();
 
-	public constructor(container: HTMLElement, options?: DeepPartial<ChartOptions>) {
+	private readonly _timeScaleApi: TimeScaleApi<HorzScaleItem>;
+	private readonly _panes: WeakMap<Pane, PaneApi<HorzScaleItem>> = new WeakMap();
+
+	public constructor(container: HTMLElement, horzScaleBehavior: IHorzScaleBehavior<HorzScaleItem>, options?: DeepPartial<ChartOptionsImpl<HorzScaleItem>>) {
+		this._dataLayer = new DataLayer<HorzScaleItem>(horzScaleBehavior);
 		const internalOptions = (options === undefined) ?
-			clone(chartOptionsDefaults) :
-			merge(clone(chartOptionsDefaults), toInternalOptions(options)) as ChartOptionsInternal;
+			clone(chartOptionsDefaults<HorzScaleItem>()) :
+			merge(clone(chartOptionsDefaults()), toInternalOptions(options)) as ChartOptionsInternal<HorzScaleItem>;
 
-		this._chartWidget = new ChartWidget(container, internalOptions);
+		this._horzScaleBehavior = horzScaleBehavior;
+		this._chartWidget = new ChartWidget(container, internalOptions, horzScaleBehavior);
 
 		this._chartWidget.clicked().subscribe(
 			(paramSupplier: MouseEventParamsImplSupplier) => {
 				if (this._clickedDelegate.hasListeners()) {
 					this._clickedDelegate.fire(this._convertMouseParams(paramSupplier()));
+				}
+			},
+			this
+		);
+		this._chartWidget.dblClicked().subscribe(
+			(paramSupplier: MouseEventParamsImplSupplier) => {
+				if (this._dblClickedDelegate.hasListeners()) {
+					this._dblClickedDelegate.fire(this._convertMouseParams(paramSupplier()));
 				}
 			},
 			this
@@ -173,103 +155,67 @@ export class ChartApi implements IChartApi, IPriceScaleApiProvider, DataUpdatesC
 		);
 
 		const model = this._chartWidget.model();
-		this._timeScaleApi = new TimeScaleApi(model);
+		this._timeScaleApi = new TimeScaleApi(model, this._chartWidget.timeAxisWidget(), this._horzScaleBehavior);
 	}
 
 	public remove(): void {
 		this._chartWidget.clicked().unsubscribeAll(this);
+		this._chartWidget.dblClicked().unsubscribeAll(this);
 		this._chartWidget.crosshairMoved().unsubscribeAll(this);
 
 		this._timeScaleApi.destroy();
 		this._chartWidget.destroy();
-		delete this._chartWidget;
-		this._seriesMap.forEach((series: Series, api: SeriesApi<SeriesType>) => {
-			api.destroy();
-		});
+
 		this._seriesMap.clear();
 		this._seriesMapReversed.clear();
+
 		this._clickedDelegate.destroy();
+		this._dblClickedDelegate.destroy();
 		this._crosshairMovedDelegate.destroy();
 		this._dataLayer.destroy();
-		delete this._dataLayer;
 	}
 
 	public resize(width: number, height: number, forceRepaint?: boolean): void {
+		if (this.autoSizeActive()) {
+			// We return early here instead of checking this within the actual _chartWidget.resize method
+			// because this should only apply to external resize requests.
+			warn(`Height and width values ignored because 'autoSize' option is enabled.`);
+			return;
+		}
 		this._chartWidget.resize(width, height, forceRepaint);
 	}
 
-	public addAreaSeries(options: AreaSeriesPartialOptions = {}): ISeriesApi<'Area'> {
-		options = migrateOptions(options);
-		patchPriceFormat(options.priceFormat);
-
-		const strictOptions = merge(clone(seriesOptionsDefaults), areaStyleDefaults, options) as AreaSeriesOptions;
-		const series = this._chartWidget.model().createSeries('Area', strictOptions);
-
-		const res = new SeriesApi<'Area'>(series, this, this);
-		this._seriesMap.set(res, series);
-		this._seriesMapReversed.set(series, res);
-
-		return res;
+	public addCustomSeries<
+		TData extends CustomData<HorzScaleItem>,
+		TOptions extends CustomSeriesOptions,
+		TPartialOptions extends CustomSeriesPartialOptions = SeriesPartialOptions<TOptions>,
+	>(
+		customPaneView: ICustomSeriesPaneView<HorzScaleItem, TData, TOptions>,
+		options: SeriesPartialOptions<TOptions> = {},
+		paneIndex: number = 0
+	): ISeriesApi<'Custom', HorzScaleItem, TData, TOptions, TPartialOptions> {
+		const paneView = ensure(customPaneView);
+		const definition = createCustomSeriesDefinition<HorzScaleItem, TData, TOptions>(paneView);
+		return this._addSeriesImpl<'Custom', TData, TOptions, TPartialOptions>(
+			definition,
+			options,
+			paneIndex
+		);
 	}
 
-	public addBarSeries(options: BarSeriesPartialOptions = {}): ISeriesApi<'Bar'> {
-		options = migrateOptions(options);
-		patchPriceFormat(options.priceFormat);
-
-		const strictOptions = merge(clone(seriesOptionsDefaults), barStyleDefaults, options) as BarSeriesOptions;
-		const series = this._chartWidget.model().createSeries('Bar', strictOptions);
-
-		const res = new SeriesApi<'Bar'>(series, this, this);
-		this._seriesMap.set(res, series);
-		this._seriesMapReversed.set(series, res);
-
-		return res;
+	public addSeries<T extends SeriesType>(
+		definition: SeriesDefinition<T>,
+		options: SeriesPartialOptionsMap[T] = {},
+		paneIndex: number = 0
+	): ISeriesApi<T, HorzScaleItem> {
+		return this._addSeriesImpl<T>(
+				definition,
+				options,
+				paneIndex
+			);
 	}
 
-	public addCandlestickSeries(options: CandlestickSeriesPartialOptions = {}): ISeriesApi<'Candlestick'> {
-		options = migrateOptions(options);
-		fillUpDownCandlesticksColors(options);
-		patchPriceFormat(options.priceFormat);
-
-		const strictOptions = merge(clone(seriesOptionsDefaults), candlestickStyleDefaults, options) as CandlestickSeriesOptions;
-		const series = this._chartWidget.model().createSeries('Candlestick', strictOptions);
-
-		const res = new CandlestickSeriesApi(series, this, this);
-		this._seriesMap.set(res, series);
-		this._seriesMapReversed.set(series, res);
-
-		return res;
-	}
-
-	public addHistogramSeries(options: HistogramSeriesPartialOptions = {}): ISeriesApi<'Histogram'> {
-		options = migrateOptions(options);
-		patchPriceFormat(options.priceFormat);
-
-		const strictOptions = merge(clone(seriesOptionsDefaults), histogramStyleDefaults, options) as HistogramSeriesOptions;
-		const series = this._chartWidget.model().createSeries('Histogram', strictOptions);
-
-		const res = new SeriesApi<'Histogram'>(series, this, this);
-		this._seriesMap.set(res, series);
-		this._seriesMapReversed.set(series, res);
-
-		return res;
-	}
-
-	public addLineSeries(options: LineSeriesPartialOptions = {}): ISeriesApi<'Line'> {
-		options = migrateOptions(options);
-		patchPriceFormat(options.priceFormat);
-
-		const strictOptions = merge(clone(seriesOptionsDefaults), lineStyleDefaults, options) as LineSeriesOptions;
-		const series = this._chartWidget.model().createSeries('Line', strictOptions);
-
-		const res = new SeriesApi<'Line'>(series, this, this);
-		this._seriesMap.set(res, series);
-		this._seriesMapReversed.set(series, res);
-
-		return res;
-	}
-
-	public removeSeries(seriesApi: SeriesApi<SeriesType>): void {
+	public removeSeries(seriesApi: SeriesApi<SeriesType, HorzScaleItem>): void {
 		const series = ensureDefined(this._seriesMap.get(seriesApi));
 
 		const update = this._dataLayer.removeSeries(series);
@@ -282,82 +228,250 @@ export class ChartApi implements IChartApi, IPriceScaleApiProvider, DataUpdatesC
 		this._seriesMapReversed.delete(series);
 	}
 
-	public applyNewData<TSeriesType extends SeriesType>(series: Series<TSeriesType>, data: SeriesDataItemTypeMap[TSeriesType][]): void {
+	public applyNewData<TSeriesType extends SeriesType>(series: Series<TSeriesType>, data: SeriesDataItemTypeMap<HorzScaleItem>[TSeriesType][]): void {
 		this._sendUpdateToChart(this._dataLayer.setSeriesData(series, data));
 	}
 
-	public updateData<TSeriesType extends SeriesType>(series: Series<TSeriesType>, data: SeriesDataItemTypeMap[TSeriesType]): void {
-		this._sendUpdateToChart(this._dataLayer.updateSeriesData(series, data));
+	public updateData<TSeriesType extends SeriesType>(series: Series<TSeriesType>, data: SeriesDataItemTypeMap<HorzScaleItem>[TSeriesType], historicalUpdate: boolean): void {
+		this._sendUpdateToChart(this._dataLayer.updateSeriesData(series, data, historicalUpdate));
 	}
 
-	public subscribeClick(handler: MouseEventHandler): void {
+	public popData<TSeriesType extends SeriesType>(series: Series<TSeriesType>, count: number): SeriesPlotRow<TSeriesType>[] {
+		const [poppedData, update] = this._dataLayer.popSeriesData(series, count);
+
+		if (poppedData.length !== 0) {
+			this._sendUpdateToChart(update);
+		}
+
+		return poppedData as SeriesPlotRow<TSeriesType>[];
+	}
+
+	public subscribeClick(handler: MouseEventHandler<HorzScaleItem>): void {
 		this._clickedDelegate.subscribe(handler);
 	}
 
-	public unsubscribeClick(handler: MouseEventHandler): void {
+	public unsubscribeClick(handler: MouseEventHandler<HorzScaleItem>): void {
 		this._clickedDelegate.unsubscribe(handler);
 	}
 
-	public subscribeCrosshairMove(handler: MouseEventHandler): void {
+	public subscribeCrosshairMove(handler: MouseEventHandler<HorzScaleItem>): void {
 		this._crosshairMovedDelegate.subscribe(handler);
 	}
 
-	public unsubscribeCrosshairMove(handler: MouseEventHandler): void {
+	public unsubscribeCrosshairMove(handler: MouseEventHandler<HorzScaleItem>): void {
 		this._crosshairMovedDelegate.unsubscribe(handler);
 	}
 
-	public priceScale(priceScaleId?: string): IPriceScaleApi {
-		if (priceScaleId === undefined) {
-			warn('Using ChartApi.priceScale() method without arguments has been deprecated, pass valid price scale id instead');
-		}
-
-		priceScaleId = priceScaleId || this._chartWidget.model().defaultVisiblePriceScaleId();
-		return new PriceScaleApi(this._chartWidget, priceScaleId);
+	public subscribeDblClick(handler: MouseEventHandler<HorzScaleItem>): void {
+		this._dblClickedDelegate.subscribe(handler);
 	}
 
-	public timeScale(): ITimeScaleApi {
+	public unsubscribeDblClick(handler: MouseEventHandler<HorzScaleItem>): void {
+		this._dblClickedDelegate.unsubscribe(handler);
+	}
+
+	public priceScale(priceScaleId: string, paneIndex: number = 0): IPriceScaleApi {
+		return new PriceScaleApi(this._chartWidget, priceScaleId, paneIndex);
+	}
+
+	public timeScale(): ITimeScaleApi<HorzScaleItem> {
 		return this._timeScaleApi;
 	}
 
-	public applyOptions(options: DeepPartial<ChartOptions>): void {
+	public applyOptions(options: DeepPartial<ChartOptionsImpl<HorzScaleItem>>): void {
+		if (process.env.NODE_ENV === 'development') {
+			const colorSpace = options.layout?.colorSpace;
+			if (colorSpace !== undefined && colorSpace !== this.options().layout.colorSpace) {
+				throw new Error(`colorSpace option should not be changed once the chart has been created.`);
+			}
+			const colorParsers = options.layout?.colorParsers;
+			if (colorParsers !== undefined && colorParsers !== this.options().layout.colorParsers) {
+				throw new Error(`colorParsers option should not be changed once the chart has been created.`);
+			}
+		}
 		this._chartWidget.applyOptions(toInternalOptions(options));
 	}
 
-	public options(): Readonly<ChartOptions> {
-		return this._chartWidget.options() as Readonly<ChartOptions>;
+	public options(): Readonly<ChartOptionsImpl<HorzScaleItem>> {
+		return this._chartWidget.options() as Readonly<ChartOptionsImpl<HorzScaleItem>>;
 	}
 
-	public takeScreenshot(): HTMLCanvasElement {
-		return this._chartWidget.takeScreenshot();
+	public takeScreenshot(addTopLayer: boolean = false, includeCrosshair: boolean = false): HTMLCanvasElement {
+		let crosshairMode: CrosshairMode | undefined;
+		let screenshotCanvas: HTMLCanvasElement;
+		try {
+			if (!includeCrosshair) {
+				crosshairMode = this._chartWidget.model().options().crosshair.mode;
+				this._chartWidget.applyOptions({
+					crosshair: {
+						mode: CrosshairMode.Hidden,
+					},
+				});
+			}
+			screenshotCanvas = this._chartWidget.takeScreenshot(addTopLayer);
+		} finally {
+			if (!includeCrosshair && crosshairMode !== undefined) {
+				this._chartWidget.model().applyOptions({
+					crosshair: {
+						mode: crosshairMode,
+					},
+				});
+			}
+		}
+		return screenshotCanvas;
+	}
+
+	public addPane(preserveEmptyPane: boolean = false): IPaneApi<HorzScaleItem> {
+		const pane = this._chartWidget.model().addPane();
+		pane.setPreserveEmptyPane(preserveEmptyPane);
+		return this._getPaneApi(pane);
+	}
+
+	public removePane(index: number): void {
+		this._chartWidget.model().removePane(index);
+	}
+
+	public swapPanes(first: number, second: number): void {
+		this._chartWidget.model().swapPanes(first, second);
+	}
+
+	public autoSizeActive(): boolean {
+		return this._chartWidget.autoSizeActive();
+	}
+
+	public chartElement(): HTMLDivElement {
+		return this._chartWidget.element();
+	}
+
+	public panes(): IPaneApi<HorzScaleItem>[] {
+		return this._chartWidget.model().panes().map((pane: Pane) => this._getPaneApi(pane));
+	}
+
+	public paneSize(paneIndex: number = 0): PaneSize {
+		const size = this._chartWidget.paneSize(paneIndex);
+		return {
+			height: size.height,
+			width: size.width,
+		};
+	}
+
+	public setCrosshairPosition(price: number, horizontalPosition: HorzScaleItem, seriesApi: ISeriesApi<SeriesType, HorzScaleItem>): void {
+		const series = this._seriesMap.get(seriesApi as SeriesApi<SeriesType, HorzScaleItem>);
+
+		if (series === undefined) {
+			return;
+		}
+
+		const pane = this._chartWidget.model().paneForSource(series);
+
+		if (pane === null) {
+			return;
+		}
+
+		this._chartWidget.model().setAndSaveSyntheticPosition(price, horizontalPosition, pane);
+	}
+
+	public clearCrosshairPosition(): void {
+		this._chartWidget.model().clearCurrentPosition(true);
+	}
+
+	public horzBehaviour(): IHorzScaleBehavior<HorzScaleItem> {
+		return this._horzScaleBehavior;
+	}
+
+	private _addSeriesImpl<
+		TSeries extends SeriesType,
+		TData extends WhitespaceData<HorzScaleItem> = SeriesDataItemTypeMap<HorzScaleItem>[TSeries],
+		TOptions extends SeriesOptionsMap[TSeries] = SeriesOptionsMap[TSeries],
+		TPartialOptions extends SeriesPartialOptionsMap[TSeries] = SeriesPartialOptionsMap[TSeries]
+	>(
+		definition: SeriesDefinition<TSeries>,
+		options: SeriesPartialOptionsMap[TSeries] = {},
+		paneIndex: number = 0
+	): ISeriesApi<TSeries, HorzScaleItem, TData, TOptions, TPartialOptions> {
+		assert(isSeriesDefinition<TSeries>(definition));
+		patchPriceFormat(options.priceFormat);
+		if (definition.type === 'Candlestick') {
+			fillUpDownCandlesticksColors(options as DeepPartial<CandlestickStyleOptions>);
+		}
+		const strictOptions = merge(clone(seriesOptionsDefaults), clone(definition.defaultOptions), options) as SeriesOptionsMap[TSeries];
+		const createPaneView = definition.createPaneView;
+		const series = new Series(this._chartWidget.model(), definition.type, strictOptions, createPaneView, definition.customPaneView);
+		this._chartWidget.model().addSeriesToPane(
+			series,
+			paneIndex
+		);
+		const res = new SeriesApi<TSeries, HorzScaleItem, TData, TOptions, TPartialOptions>(series, this, this, this, this._horzScaleBehavior, (pane: Pane) => this._getPaneApi(pane));
+		this._seriesMap.set(res, series);
+		this._seriesMapReversed.set(series, res);
+
+		return res;
 	}
 
 	private _sendUpdateToChart(update: DataUpdateResponse): void {
 		const model = this._chartWidget.model();
 
-		model.updateTimeScale(update.timeScale.baseIndex, update.timeScale.points);
-		update.series.forEach((value: SeriesChanges, series: Series) => series.updateData(value.data, value.fullUpdate));
+		model.updateTimeScale(update.timeScale.baseIndex, update.timeScale.points, update.timeScale.firstChangedPointIndex);
+		update.series.forEach((value: SeriesChanges, series: Series<SeriesType>) => series.setData(value.data, value.info));
 
+		model.timeScale().recalculateIndicesWithData();
 		model.recalculateAllPanes();
 	}
 
-	private _mapSeriesToApi(series: Series): ISeriesApi<SeriesType> {
+	private _mapSeriesToApi(series: Series<SeriesType>): ISeriesApi<SeriesType, HorzScaleItem> {
 		return ensureDefined(this._seriesMapReversed.get(series));
 	}
 
-	private _convertMouseParams(param: MouseEventParamsImpl): MouseEventParams {
-		const seriesPrices = new Map<ISeriesApi<SeriesType>, BarPrice | BarPrices>();
-		param.seriesPrices.forEach((price: BarPrice | BarPrices, series: Series) => {
-			seriesPrices.set(this._mapSeriesToApi(series), price);
+	private _resolveSeriesApi(series: Series<SeriesType> | undefined): ISeriesApi<SeriesType, HorzScaleItem> | undefined {
+		return series !== undefined && this._seriesMapReversed.has(series) ? this._mapSeriesToApi(series) : undefined;
+	}
+
+	private _convertMouseParams(param: MouseEventParamsImpl): MouseEventParams<HorzScaleItem> {
+		const seriesData: MouseEventParams<HorzScaleItem>['seriesData'] = new Map();
+		param.seriesData.forEach((plotRow: SeriesPlotRow<SeriesType>, series: Series<SeriesType>) => {
+			const seriesType = series.seriesType();
+			const data = getSeriesDataCreator<SeriesType, HorzScaleItem>(seriesType)(plotRow);
+			if (seriesType !== 'Custom') {
+				assert(isFulfilledData(data));
+			} else {
+				const customWhitespaceChecker = series.customSeriesWhitespaceCheck();
+				assert(!customWhitespaceChecker || customWhitespaceChecker(data) === false);
+			}
+			seriesData.set(this._mapSeriesToApi(series), data);
 		});
 
-		const hoveredSeries = param.hoveredSeries === undefined ? undefined : this._mapSeriesToApi(param.hoveredSeries);
+		const hoveredSeries = this._resolveSeriesApi(param.hoveredSeries);
+		const hoveredInfo: HoveredInfo<HorzScaleItem> | undefined = param.hoveredInfo === undefined
+			? undefined
+			: {
+				type: param.hoveredInfo.type,
+				sourceKind: param.hoveredInfo.sourceKind,
+				objectKind: param.hoveredInfo.objectKind,
+				series: this._resolveSeriesApi(param.hoveredInfo.series),
+				objectId: param.hoveredInfo.objectId,
+				paneIndex: param.hoveredInfo.paneIndex,
+			};
 
 		return {
-			time: param.time && (param.time.businessDay || param.time.timestamp),
+			time: param.originalTime as HorzScaleItem,
+			logical: param.index as Logical | undefined,
 			point: param.point,
+			paneIndex: param.paneIndex,
+			hoveredInfo,
 			hoveredSeries,
-			hoveredMarkerId: param.hoveredObject,
-			seriesPrices,
+			hoveredObjectId: param.hoveredObject,
+			seriesData,
+			sourceEvent: param.touchMouseEventData,
 		};
+	}
+
+	private _getPaneApi(pane: Pane): PaneApi<HorzScaleItem> {
+		let result = this._panes.get(pane);
+		if (!result) {
+			result = new PaneApi(this._chartWidget, (series: Series<SeriesType>) => this._mapSeriesToApi(series), pane, this);
+			this._panes.set(pane, result);
+		}
+
+		return result;
 	}
 }

@@ -13,21 +13,24 @@ function generateData() {
 }
 
 function runTestCase(container) {
-	const chart = LightweightCharts.createChart(container);
+	const chart = window.chart = LightweightCharts.createChart(container, { layout: { attributionLogo: false } });
 
-	const mainSeries = chart.addLineSeries();
+	const mainSeries = chart.addSeries(LightweightCharts.LineSeries);
 
 	const data = generateData();
 	mainSeries.setData(data);
 
 	const markers = [
-		{ time: data[data.length - 10].time, position: 'inBar', color: 'red', shape: 'arrowUp' },
-		{ time: data[data.length - 20].time, position: 'inBar', color: 'red', shape: 'arrowDown' },
-		{ time: data[data.length - 30].time, position: 'inBar', color: 'red', shape: 'circle' },
 		{ time: data[data.length - 40].time, position: 'inBar', color: 'red', shape: 'square' },
+		{ time: data[data.length - 30].time, position: 'inBar', color: 'red', shape: 'circle' },
+		{ time: data[data.length - 20].time, position: 'inBar', color: 'red', shape: 'arrowDown' },
+		{ time: data[data.length - 10].time, position: 'inBar', color: 'red', shape: 'arrowUp' },
 	];
 
-	mainSeries.setMarkers(markers);
+	LightweightCharts.createSeriesMarkers(
+		mainSeries,
+		markers
+	);
 	chart.applyOptions({
 		timeScale: {
 			barSpacing: 0.01, // will be corrected to min available bar spacing

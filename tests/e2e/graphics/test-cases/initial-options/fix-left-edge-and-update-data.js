@@ -1,11 +1,12 @@
 function runTestCase(container) {
-	const chart = LightweightCharts.createChart(container, {
+	const chart = window.chart = LightweightCharts.createChart(container, {
 		timeScale: {
 			fixLeftEdge: true,
 		},
+		layout: { attributionLogo: false },
 	});
 
-	const line = chart.addLineSeries();
+	const line = chart.addSeries(LightweightCharts.LineSeries);
 	line.setData([
 		{ time: '2017-04-17', value: 80.01 },
 		{ time: '2017-04-18', value: 85.01 },

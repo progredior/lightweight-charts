@@ -13,14 +13,15 @@ function generateData() {
 }
 
 function runTestCase(container) {
-	const chart = LightweightCharts.createChart(container, {
+	const chart = window.chart = LightweightCharts.createChart(container, {
 		rightPriceScale: {
 			mode: LightweightCharts.PriceScaleMode.Percentage,
 			alignLabels: false,
 		},
+		layout: { attributionLogo: false },
 	});
 
-	const series = chart.addLineSeries();
+	const series = chart.addSeries(LightweightCharts.LineSeries);
 	series.setData(generateData());
 
 	series.createPriceLine({ price: 58 });

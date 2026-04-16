@@ -1,14 +1,15 @@
 function runTestCase(container) {
-	const chart = LightweightCharts.createChart(container, {
+	const chart = window.chart = LightweightCharts.createChart(container, {
 		rightPriceScale: {
 			visible: true,
 		},
 		leftPriceScale: {
 			visible: false,
 		},
+		layout: { attributionLogo: false },
 	});
 
-	const series = chart.addLineSeries({ priceScaleId: 'overlay-scale' });
+	const series = chart.addSeries(LightweightCharts.LineSeries, { priceScaleId: 'overlay-scale' });
 	series.setData([
 		{ time: '1990-04-24', value: 0 },
 		{ time: '1990-04-25', value: 1 },

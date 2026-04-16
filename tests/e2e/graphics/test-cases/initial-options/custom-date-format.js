@@ -13,13 +13,14 @@ function generateData() {
 }
 
 function runTestCase(container) {
-	const chart = LightweightCharts.createChart(container, {
+	const chart = window.chart = LightweightCharts.createChart(container, {
 		localization: {
 			dateFormat: 'Year: yy (MM-yyyy)',
 		},
+		layout: { attributionLogo: false },
 	});
 
-	const mainSeries = chart.addAreaSeries();
+	const mainSeries = chart.addSeries(LightweightCharts.AreaSeries);
 
 	mainSeries.setData(generateData());
 }

@@ -13,7 +13,7 @@ function generateData() {
 }
 
 function runTestCase(container) {
-	const chart = LightweightCharts.createChart(container, {
+	const chart = window.chart = LightweightCharts.createChart(container, {
 		crosshair: {
 			vertLine: {
 				labelBackgroundColor: 'rgba(123, 123, 123, 0.5)',
@@ -22,9 +22,10 @@ function runTestCase(container) {
 				labelBackgroundColor: 'rgba(120, 0, 19, 0.5)',
 			},
 		},
+		layout: { attributionLogo: false },
 	});
 
-	const mainSeries = chart.addAreaSeries();
+	const mainSeries = chart.addSeries(LightweightCharts.AreaSeries);
 
 	mainSeries.setData(generateData());
 }

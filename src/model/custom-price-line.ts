@@ -7,17 +7,18 @@ import { CustomPriceLinePriceAxisView } from '../views/price-axis/custom-price-l
 import { IPriceAxisView } from '../views/price-axis/iprice-axis-view';
 
 import { Coordinate } from './coordinate';
+import { ISeries } from './iseries';
 import { PriceLineOptions } from './price-line-options';
-import { Series } from './series';
+import { SeriesType } from './series-options';
 
 export class CustomPriceLine {
-	private readonly _series: Series;
+	private readonly _series: ISeries<SeriesType>;
 	private readonly _priceLineView: CustomPriceLinePaneView;
 	private readonly _priceAxisView: CustomPriceLinePriceAxisView;
 	private readonly _panePriceAxisView: PanePriceAxisView;
 	private readonly _options: PriceLineOptions;
 
-	public constructor(series: Series, options: PriceLineOptions) {
+	public constructor(series: ISeries<SeriesType>, options: PriceLineOptions) {
 		this._series = series;
 		this._options = options;
 		this._priceLineView = new CustomPriceLinePaneView(series, this);
@@ -35,13 +36,12 @@ export class CustomPriceLine {
 		return this._options;
 	}
 
-	public paneViews(): readonly IPaneView[] {
-		const res: IPaneView[] = [];
+	public paneView(): IPaneView {
+		return this._priceLineView;
+	}
 
-		res.push(this._priceLineView);
-		res.push(this._panePriceAxisView);
-
-		return res;
+	public labelPaneView(): IPaneView {
+		return this._panePriceAxisView;
 	}
 
 	public priceAxisView(): IPriceAxisView {

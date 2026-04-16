@@ -1,5 +1,8 @@
+// Ignore the mouse movement check because height of chart is too short
+window.ignoreMouseMove = true;
+
 function runTestCase(container) {
-	const chart = LightweightCharts.createChart(container, {
+	const chart = window.chart = LightweightCharts.createChart(container, {
 		width: 600,
 		height: 300,
 		rightPriceScale: {
@@ -9,9 +12,10 @@ function runTestCase(container) {
 			timeVisible: true,
 			secondsVisible: true,
 		},
+		layout: { attributionLogo: false },
 	});
 
-	const mainSeries = chart.addLineSeries();
+	const mainSeries = chart.addSeries(LightweightCharts.LineSeries);
 
 	mainSeries.setData([
 		{ time: 1564617660, value: 32.51 },

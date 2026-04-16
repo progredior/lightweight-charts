@@ -1,14 +1,18 @@
 /// <reference types="node" />
-
 import * as fs from 'fs';
-import * as path from 'path';
+
+import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const currentFilePath = fileURLToPath(import.meta.url);
+const currentDirectory = path.dirname(currentFilePath);
 
 export interface TestCase {
 	name: string;
-	caseContent: string;
+	path: string;
 }
 
-const testCasesDir = path.join(__dirname, '..', 'test-cases');
+const testCasesDir = path.join(currentDirectory, '..', 'test-cases');
 
 function extractTestCaseName(fileName: string): string | null {
 	const match = /^([^.].+)\.js$/.exec(fileName);
@@ -24,6 +28,6 @@ export function getTestCases(): TestCase[] {
 		.filter(isTestCaseFile)
 		.map<TestCase>((testCaseFile: string) => ({
 			name: extractTestCaseName(testCaseFile) as string,
-			caseContent: fs.readFileSync(path.join(testCasesDir, testCaseFile), { encoding: 'utf-8' }),
+			path: path.join(testCasesDir, testCaseFile),
 		}));
 }

@@ -14,7 +14,7 @@ function generateData() {
 }
 
 function runTestCase(container) {
-	const chart = LightweightCharts.createChart(container, {
+	const chart = window.chart = LightweightCharts.createChart(container, {
 		localization: {
 			timeFormatter: businessDayOrTimestamp => {
 				if (LightweightCharts.isBusinessDay(businessDayOrTimestamp)) {
@@ -24,8 +24,9 @@ function runTestCase(container) {
 				return 'ts=' + businessDayOrTimestamp;
 			},
 		},
+		layout: { attributionLogo: false },
 	});
 
-	const series = chart.addLineSeries();
+	const series = chart.addSeries(LightweightCharts.LineSeries);
 	series.setData(generateData());
 }

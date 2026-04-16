@@ -1,9 +1,12 @@
-import { TimeScaleOptions } from '../../model/time-scale';
+import { HorzScaleOptions } from '../../model/time-scale';
 
-export const timeScaleOptionsDefaults: TimeScaleOptions = {
+export const timeScaleOptionsDefaults: HorzScaleOptions = {
 	rightOffset: 0,
 	barSpacing: 6,
+	minBarSpacing: 0.5,
+	maxBarSpacing: 0,
 	fixLeftEdge: false,
+	fixRightEdge: false,
 	lockVisibleTimeRangeOnResize: false,
 	rightBarStaysOnScroll: false,
 	borderVisible: true,
@@ -11,4 +14,15 @@ export const timeScaleOptionsDefaults: TimeScaleOptions = {
 	visible: true,
 	timeVisible: false,
 	secondsVisible: true,
+	shiftVisibleRangeOnNewBar: true,
+	allowShiftVisibleRangeOnWhitespaceReplacement: false,
+	ticksVisible: false,
+	uniformDistribution: false,
+	minimumHeight: 0,
+	allowBoldLabels: true,
+	ignoreWhitespaceIndices: false,
+	enableConflation: false,
+	conflationThresholdFactor: 1,
+	precomputeConflationOnInit: false,
+	precomputeConflationPriority: 'background',
 };

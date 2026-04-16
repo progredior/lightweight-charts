@@ -1,7 +1,10 @@
+/*
+	End result should be 4 visible bars, 1 whitespace, and finally 1 visible bar.
+*/
 function runTestCase(container) {
-	const chart = LightweightCharts.createChart(container);
+	const chart = window.chart = LightweightCharts.createChart(container, { layout: { attributionLogo: false } });
 
-	const mainSeries = chart.addCandlestickSeries();
+	const mainSeries = chart.addSeries(LightweightCharts.CandlestickSeries);
 
 	mainSeries.setData([
 		{ time: '2019-01-01', open: 10, high: 25, low: 5, close: 20 },

@@ -23,13 +23,14 @@ function generateData() {
 }
 
 function runTestCase(container) {
-	const chart = LightweightCharts.createChart(container, {
+	const chart = window.chart = LightweightCharts.createChart(container, {
 		timeScale: {
 			barSpacing: 20,
 		},
+		layout: { attributionLogo: false },
 	});
 
-	const mainSeries = chart.addBarSeries({
+	const mainSeries = chart.addSeries(LightweightCharts.BarSeries, {
 		thinBars: false,
 	});
 

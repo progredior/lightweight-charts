@@ -1,13 +1,15 @@
+import { BitmapCoordinatesRenderingScope } from 'fancy-canvas';
+
 import { PricedValue } from '../model/price-scale';
 import { SeriesItemsIndexesRange, TimedValue, TimePointIndex } from '../model/time-data';
 
-import { IPaneRenderer } from './ipane-renderer';
+import { BitmapCoordinatesPaneRenderer } from './bitmap-coordinates-pane-renderer';
 
-const showSpacingMinimalBarWidth = 3;
+const showSpacingMinimalBarWidth = 1;
 const alignToMinimalWidthLimit = 4;
 
 export interface HistogramItem extends PricedValue, TimedValue {
-	color: string;
+	barColor: string;
 }
 
 export interface PaneRendererHistogramData {
@@ -27,7 +29,7 @@ interface PrecalculatedItemCoordinates {
 	time: TimePointIndex;
 }
 
-export class PaneRendererHistogram implements IPaneRenderer {
+export class PaneRendererHistogram extends BitmapCoordinatesPaneRenderer {
 	private _data: PaneRendererHistogramData | null = null;
 	private _precalculatedCache: PrecalculatedItemCoordinates[] = [];
 
@@ -36,24 +38,37 @@ export class PaneRendererHistogram implements IPaneRenderer {
 		this._precalculatedCache = [];
 	}
 
-	public draw(ctx: CanvasRenderingContext2D, pixelRatio: number, isHovered: boolean, hitTestData?: unknown): void {
+	protected override _drawImpl({ context: ctx, horizontalPixelRatio, verticalPixelRatio }: BitmapCoordinatesRenderingScope): void {
 		if (this._data === null || this._data.items.length === 0 || this._data.visibleRange === null) {
 			return;
 		}
 		if (!this._precalculatedCache.length) {
-			this._fillPrecalculatedCache(pixelRatio);
+			this._fillPrecalculatedCache(horizontalPixelRatio);
 		}
 
-		const histogramBase = Math.round(this._data.histogramBase * pixelRatio);
-
-		const lineWidth = Math.max(1, Math.floor(pixelRatio));
+		const tickWidth = Math.max(1, Math.floor(verticalPixelRatio));
+		const histogramBase = Math.round((this._data.histogramBase) * verticalPixelRatio);
+		const topHistogramBase = histogramBase - Math.floor(tickWidth / 2);
+		const bottomHistogramBase = topHistogramBase + tickWidth;
 
 		for (let i = this._data.visibleRange.from; i < this._data.visibleRange.to; i++) {
 			const item = this._data.items[i];
 			const current = this._precalculatedCache[i - this._data.visibleRange.from];
-			const y = Math.round(item.y as number * pixelRatio);
-			ctx.fillStyle = item.color;
-			ctx.fillRect(current.left, y, current.right - current.left + 1, histogramBase - y + lineWidth);
+			const y = Math.round(item.y * verticalPixelRatio);
+			ctx.fillStyle = item.barColor;
+
+			let top: number;
+			let bottom: number;
+
+			if (y <= topHistogramBase) {
+				top = y;
+				bottom = bottomHistogramBase;
+			} else {
+				top = topHistogramBase;
+				bottom = y - Math.floor(tickWidth / 2) + tickWidth;
+			}
+
+			ctx.fillRect(current.left, top, current.right - current.left + 1, bottom - top);
 		}
 	}
 
@@ -71,7 +86,7 @@ export class PaneRendererHistogram implements IPaneRenderer {
 		for (let i = this._data.visibleRange.from; i < this._data.visibleRange.to; i++) {
 			const item = this._data.items[i];
 			// force cast to avoid ensureDefined call
-			const x = Math.round(item.x as number * pixelRatio);
+			const x = Math.round(item.x * pixelRatio);
 			let left: number;
 			let right: number;
 
@@ -89,7 +104,7 @@ export class PaneRendererHistogram implements IPaneRenderer {
 				left,
 				right,
 				roundedCenter: x,
-				center: (item.x as number * pixelRatio),
+				center: (item.x * pixelRatio),
 				time: item.time,
 			};
 		}

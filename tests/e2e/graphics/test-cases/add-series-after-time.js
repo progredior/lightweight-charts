@@ -13,11 +13,14 @@ function generateData() {
 }
 
 function runTestCase(container) {
-	const chart = LightweightCharts.createChart(container);
+	const chart = window.chart = LightweightCharts.createChart(container, {
+		height: 500, width: 600,
+		layout: { attributionLogo: false },
+	});
 
 	return new Promise(resolve => {
 		setTimeout(() => {
-			const mainSeries = chart.addLineSeries();
+			const mainSeries = chart.addSeries(LightweightCharts.LineSeries);
 			mainSeries.setData(generateData());
 
 			resolve();

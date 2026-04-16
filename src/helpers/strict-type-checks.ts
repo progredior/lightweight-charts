@@ -1,3 +1,6 @@
+/**
+ * Represents a type `T` where every property is optional.
+ */
 export type DeepPartial<T> = {
 	[P in keyof T]?: T[P] extends (infer U)[]
 		? DeepPartial<U>[]
@@ -11,13 +14,18 @@ export function merge(dst: Record<string, any>, ...sources: Record<string, any>[
 	for (const src of sources) {
 		// eslint-disable-next-line no-restricted-syntax
 		for (const i in src) {
-			if (src[i] === undefined) {
+			if (
+				src[i] === undefined ||
+				!Object.prototype.hasOwnProperty.call(src, i) ||
+				['__proto__', 'constructor', 'prototype'].includes(i)
+			) {
 				continue;
 			}
 
-			if ('object' !== typeof src[i] || dst[i] === undefined) {
+			if ('object' !== typeof src[i] || dst[i] === undefined || Array.isArray(src[i])) {
 				dst[i] = src[i];
 			} else {
+				// eslint-disable-next-line @typescript-eslint/no-unsafe-argument
 				merge(dst[i], src[i]);
 			}
 		}
@@ -36,10 +44,6 @@ export function isInteger(value: unknown): boolean {
 
 export function isString(value: unknown): value is string {
 	return typeof value === 'string';
-}
-
-export function isNaN(value: number): boolean {
-	return !(value <= 0) && !(value > 0);
 }
 
 export function isBoolean(value: unknown): value is boolean {

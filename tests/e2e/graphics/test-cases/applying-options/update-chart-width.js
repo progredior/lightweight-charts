@@ -24,16 +24,17 @@ function generateData() {
 
 function runTestCase(container) {
 	const box = container.getBoundingClientRect();
-	const chart = LightweightCharts.createChart(container, {
+	const chart = window.chart = LightweightCharts.createChart(container, {
 		width: 2000,
 		height: box.height,
 		timeScale: {
 			barSpacing: 1000000,
 			rightOffset: 100000,
 		},
+		layout: { attributionLogo: false },
 	});
 
-	const mainSeries = chart.addCandlestickSeries();
+	const mainSeries = chart.addSeries(LightweightCharts.CandlestickSeries);
 
 	mainSeries.setData(generateData());
 

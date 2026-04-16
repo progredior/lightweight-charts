@@ -14,23 +14,24 @@ function generateData(amplitude) {
 }
 
 function runTestCase(container) {
-	const chart = LightweightCharts.createChart(container, {
+	const chart = window.chart = LightweightCharts.createChart(container, {
 		rightPriceScale: {
 			scaleMargins: {
 				bottom: 0,
 				top: 0,
 			},
 		},
+		layout: { attributionLogo: false },
 	});
 
-	const mainSeries = chart.addLineSeries({
+	const mainSeries = chart.addSeries(LightweightCharts.LineSeries, {
 		lineWidth: 1,
 		color: '#0000ff',
 	});
 
 	mainSeries.setData(generateData(20));
 
-	const secondSeries = chart.addLineSeries({
+	const secondSeries = chart.addSeries(LightweightCharts.LineSeries, {
 		lineWidth: 1,
 		color: '#ff0000',
 		autoscaleInfoProvider: () => null,

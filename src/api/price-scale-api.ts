@@ -1,29 +1,30 @@
-import { ChartWidget } from '../gui/chart-widget';
+import { IChartWidgetBase } from '../gui/chart-widget';
 
 import { ensureNotNull } from '../helpers/assertions';
-import { IDestroyable } from '../helpers/idestroyable';
 import { DeepPartial } from '../helpers/strict-type-checks';
 
-import { DefaultPriceScaleId, isDefaultPriceScale } from '../model/default-price-scale';
+import { isDefaultPriceScale } from '../model/default-price-scale';
+import { PriceRangeImpl } from '../model/price-range-impl';
 import { PriceScale, PriceScaleOptions } from '../model/price-scale';
+import { convertPriceRangeFromLog } from '../model/price-scale-conversions';
+import { precisionByMinMove } from '../model/series-options';
+import { IRange } from '../model/time-data';
 
 import { IPriceScaleApi } from './iprice-scale-api';
 
-export class PriceScaleApi implements IPriceScaleApi, IDestroyable {
-	private _chartWidget: ChartWidget;
+export class PriceScaleApi implements IPriceScaleApi {
+	private _chartWidget: IChartWidgetBase;
 	private readonly _priceScaleId: string;
+	private readonly _paneIndex: number;
 
-	public constructor(chartWidget: ChartWidget, priceScaleId: string) {
+	public constructor(chartWidget: IChartWidgetBase, priceScaleId: string, paneIndex?: number) {
 		this._chartWidget = chartWidget;
 		this._priceScaleId = priceScaleId;
-	}
-
-	public destroy(): void {
-		delete this._chartWidget;
+		this._paneIndex = paneIndex ?? 0;
 	}
 
 	public applyOptions(options: DeepPartial<PriceScaleOptions>): void {
-		this._chartWidget.model().applyPriceScaleOptions(this._priceScaleId, options);
+		this._chartWidget.model().applyPriceScaleOptions(this._priceScaleId, options, this._paneIndex);
 	}
 
 	public options(): Readonly<PriceScaleOptions> {
@@ -35,10 +36,48 @@ export class PriceScaleApi implements IPriceScaleApi, IDestroyable {
 			return 0;
 		}
 
-		return this._chartWidget.getPriceAxisWidth(this._priceScaleId === DefaultPriceScaleId.Left ? 'left' : 'right');
+		return this._chartWidget.getPriceAxisWidth(this._priceScaleId);
+	}
+
+	public setVisibleRange(range: IRange<number>): void {
+		this.setAutoScale(false);
+		this._priceScale().setCustomPriceRange(new PriceRangeImpl(range.from, range.to));
+	}
+
+	public getVisibleRange(): IRange<number> | null {
+		let range = this._priceScale().priceRange();
+
+		if (range === null) {
+			return null;
+		}
+
+		let from: number;
+		let to: number;
+
+		if (this._priceScale().isLog()) {
+			const minMove = this._priceScale().minMove();
+			const minMovePrecision = precisionByMinMove(minMove);
+
+			range = convertPriceRangeFromLog(range, this._priceScale().getLogFormula());
+
+			from = Number((Math.round(range.minValue() / minMove) * minMove).toFixed(minMovePrecision));
+			to = Number((Math.round(range.maxValue() / minMove) * minMove).toFixed(minMovePrecision));
+		} else {
+			from = range.minValue();
+			to = range.maxValue();
+		}
+
+		return {
+			from,
+			to,
+		};
+	}
+
+	public setAutoScale(on: boolean): void {
+		this.applyOptions({ autoScale: on });
 	}
 
 	private _priceScale(): PriceScale {
-		return ensureNotNull(this._chartWidget.model().findPriceScale(this._priceScaleId)).priceScale;
+		return ensureNotNull(this._chartWidget.model().findPriceScale(this._priceScaleId, this._paneIndex)).priceScale;
 	}
 }

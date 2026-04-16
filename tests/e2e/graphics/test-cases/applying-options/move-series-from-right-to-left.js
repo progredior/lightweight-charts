@@ -14,16 +14,17 @@ function generateData(offset) {
 }
 
 function runTestCase(container) {
-	const chart = LightweightCharts.createChart(container, {
+	const chart = window.chart = LightweightCharts.createChart(container, {
 		leftPriceScale: {
 			visible: true,
 		},
 		rightPriceScale: {
 			visible: true,
 		},
+		layout: { attributionLogo: false },
 	});
 
-	const firstSeries = chart.addLineSeries({
+	const firstSeries = chart.addSeries(LightweightCharts.LineSeries, {
 		priceScaleId: 'right',
 	});
 

@@ -1,15 +1,13 @@
-import { generateContrastColors } from '../../helpers/color';
-
-import { LastValueDataResultWithData, Series } from '../../model/series';
-import { PriceAxisLastValueMode } from '../../model/series-options';
+import { ISeries, LastValueDataInternalResultWithData } from '../../model/iseries';
+import { PriceAxisLastValueMode, SeriesType } from '../../model/series-options';
 import { PriceAxisViewRendererCommonData, PriceAxisViewRendererData } from '../../renderers/iprice-axis-view-renderer';
 
 import { PriceAxisView } from './price-axis-view';
 
 export class SeriesPriceAxisView extends PriceAxisView {
-	private readonly _source: Series;
+	private readonly _source: ISeries<SeriesType>;
 
-	public constructor(source: Series) {
+	public constructor(source: ISeries<SeriesType>) {
 		super();
 		this._source = source;
 	}
@@ -22,13 +20,19 @@ export class SeriesPriceAxisView extends PriceAxisView {
 		axisRendererData.visible = false;
 		paneRendererData.visible = false;
 
-		const seriesOptions = this._source.options();
+		const source = this._source;
+		if (!source.visible()) {
+			return;
+		}
+
+		const seriesOptions = source.options();
+
 		const showSeriesLastValue = seriesOptions.lastValueVisible;
 
-		const showSymbolLabel = this._source.title() !== '';
+		const showSymbolLabel = source.title() !== '';
 		const showPriceAndPercentage = seriesOptions.seriesLastValueMode === PriceAxisLastValueMode.LastPriceAndPercentageValue;
 
-		const lastValueData = this._source.lastValueData(false);
+		const lastValueData = source.lastValueData(false);
 		if (lastValueData.noData) {
 			return;
 		}
@@ -43,18 +47,22 @@ export class SeriesPriceAxisView extends PriceAxisView {
 			paneRendererData.visible = paneRendererData.text.length > 0;
 		}
 
-		const lastValueColor = this._source.priceLineColor(lastValueData.color);
-		const colors = generateContrastColors(lastValueColor);
+		const lastValueColor = source.priceLineColor(lastValueData.color);
+		const colors = this._source
+			.model()
+			.colorParser()
+			.generateContrastColors(lastValueColor);
 
 		commonRendererData.background = colors.background;
-		commonRendererData.color = colors.foreground;
 		commonRendererData.coordinate = lastValueData.coordinate;
-		paneRendererData.borderColor = this._source.model().options().layout.backgroundColor;
+		paneRendererData.borderColor = source.model().backgroundColorAtYPercentFromTop(lastValueData.coordinate / source.priceScale().height());
 		axisRendererData.borderColor = lastValueColor;
+		axisRendererData.color = colors.foreground;
+		paneRendererData.color = colors.foreground;
 	}
 
 	protected _paneText(
-		lastValue: LastValueDataResultWithData,
+		lastValue: LastValueDataInternalResultWithData,
 		showSeriesLastValue: boolean,
 		showSymbolLabel: boolean,
 		showPriceAndPercentage: boolean
@@ -75,7 +83,7 @@ export class SeriesPriceAxisView extends PriceAxisView {
 		return result.trim();
 	}
 
-	protected _axisText(lastValueData: LastValueDataResultWithData, showSeriesLastValue: boolean, showPriceAndPercentage: boolean): string {
+	protected _axisText(lastValueData: LastValueDataInternalResultWithData, showSeriesLastValue: boolean, showPriceAndPercentage: boolean): string {
 		if (!showSeriesLastValue) {
 			return '';
 		}

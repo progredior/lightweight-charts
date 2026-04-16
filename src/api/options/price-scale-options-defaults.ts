@@ -9,9 +9,12 @@ export const priceScaleOptionsDefaults: PriceScaleOptions = {
 	borderColor: '#2B2B43',
 	entireTextOnly: false,
 	visible: false,
-	drawTicks: true,
+	ticksVisible: false,
 	scaleMargins: {
 		bottom: 0.1,
 		top: 0.2,
 	},
+	minimumWidth: 0,
+	ensureEdgeTickMarksVisible: false,
+	tickMarkDensity: 2.5,
 };

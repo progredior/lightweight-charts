@@ -1,7 +1,6 @@
-import { generateContrastColors } from '../../helpers/color';
-
 import { CustomPriceLine } from '../../model/custom-price-line';
-import { Series } from '../../model/series';
+import { ISeries } from '../../model/iseries';
+import { SeriesType } from '../../model/series-options';
 import {
 	PriceAxisViewRendererCommonData,
 	PriceAxisViewRendererData,
@@ -10,10 +9,10 @@ import {
 import { PriceAxisView } from './price-axis-view';
 
 export class CustomPriceLinePriceAxisView extends PriceAxisView {
-	private readonly _series: Series;
+	private readonly _series: ISeries<SeriesType>;
 	private readonly _priceLine: CustomPriceLine;
 
-	public constructor(series: Series, priceLine: CustomPriceLine) {
+	public constructor(series: ISeries<SeriesType>, priceLine: CustomPriceLine) {
 		super();
 		this._series = series;
 		this._priceLine = priceLine;
@@ -31,7 +30,9 @@ export class CustomPriceLinePriceAxisView extends PriceAxisView {
 		const labelVisible = options.axisLabelVisible;
 		const showPaneLabel = options.title !== '';
 
-		if (!labelVisible) {
+		const series = this._series;
+
+		if (!labelVisible || !series.visible()) {
 			return;
 		}
 
@@ -45,14 +46,30 @@ export class CustomPriceLinePriceAxisView extends PriceAxisView {
 			paneRendererData.visible = true;
 		}
 
-		paneRendererData.borderColor = this._series.model().options().layout.backgroundColor;
+		paneRendererData.borderColor = series.model().backgroundColorAtYPercentFromTop(y / series.priceScale().height());
 
-		axisRendererData.text = this._series.priceScale().formatPriceAbsolute(options.price);
+		axisRendererData.text = this._formatPrice(options.price);
 		axisRendererData.visible = true;
 
-		const colors = generateContrastColors(options.color);
+		const colors = this._series
+			.model()
+			.colorParser()
+			.generateContrastColors(options.axisLabelColor || options.color);
 		commonData.background = colors.background;
-		commonData.color = colors.foreground;
+
+		const textColor = options.axisLabelTextColor || colors.foreground;
+		axisRendererData.color = textColor; // price text
+		paneRendererData.color = textColor; // title text
+
 		commonData.coordinate = y;
+	}
+
+	private _formatPrice(price: number): string {
+		const firstValue = this._series.firstValue();
+		if (firstValue === null) {
+			return '';
+		}
+
+		return this._series.priceScale().formatPrice(price, firstValue.value);
 	}
 }

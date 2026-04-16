@@ -14,12 +14,12 @@ function generateData(valueOffset) {
 }
 
 function runTestCase(container) {
-	const chart = LightweightCharts.createChart(container);
+	const chart = window.chart = LightweightCharts.createChart(container, { layout: { attributionLogo: false } });
 
-	const firstSeries = chart.addLineSeries({
+	const firstSeries = chart.addSeries(LightweightCharts.LineSeries, {
 		color: 'blue',
 	});
-	const secondSeries = chart.addLineSeries({
+	const secondSeries = chart.addSeries(LightweightCharts.LineSeries, {
 		priceScaleId: 'first-overlay',
 		color: 'green',
 	});
@@ -31,15 +31,15 @@ function runTestCase(container) {
 		},
 	});
 
-	const thirdSeries = chart.addLineSeries({
-		priceScaleId: 'second-overlay',
+	const thirdSeries = chart.addSeries(LightweightCharts.LineSeries, {
+		priceScaleId: '',
 	});
 
 	thirdSeries.applyOptions({
 		color: 'red',
 	});
 
-	chart.priceScale('second-overlay').applyOptions({
+	chart.priceScale('').applyOptions({
 		scaleMargins: {
 			top: 0,
 			bottom: 0.5,

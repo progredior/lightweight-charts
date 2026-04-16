@@ -46,7 +46,7 @@ function generateDataHist() {
 }
 
 function runTestCase(container) {
-	const chart = LightweightCharts.createChart(container, {
+	const chart = window.chart = LightweightCharts.createChart(container, {
 		leftPriceScale: {
 			visible: true,
 			scaleMargins: {
@@ -54,9 +54,10 @@ function runTestCase(container) {
 				bottom: 0,
 			},
 		},
+		layout: { attributionLogo: false },
 	});
 
-	const mainSeries = chart.addBarSeries({
+	const mainSeries = chart.addSeries(LightweightCharts.BarSeries, {
 		borderColor: 'rgba(0, 0, 255, 0.2)',
 		upColor: 'rgba(0, 80, 0, 0.4)',
 		downColor: 'rgba(80, 0, 0, 0.4)',
@@ -66,7 +67,7 @@ function runTestCase(container) {
 
 	mainSeries.setData(generateData());
 
-	const histSeries = chart.addHistogramSeries({
+	const histSeries = chart.addSeries(LightweightCharts.HistogramSeries, {
 		lineWidth: 1,
 		color: '#ff0000',
 		priceLineWidth: 1,

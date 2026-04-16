@@ -2,9 +2,12 @@ function inRange(from, value, to) {
 	return !isNaN(value) && from < value && value < to;
 }
 
+// Ignore the mouse movement check because height of chart is too short
+window.ignoreMouseMove = true;
+
 function runTestCase(container) {
 	const width = 400;
-	const chart = LightweightCharts.createChart(container, {
+	const chart = window.chart = LightweightCharts.createChart(container, {
 		width: width,
 		height: 200,
 		rightPriceScale: {
@@ -13,9 +16,10 @@ function runTestCase(container) {
 		leftPriceScale: {
 			visible: false,
 		},
+		layout: { attributionLogo: false },
 	});
 
-	const series = chart.addLineSeries();
+	const series = chart.addSeries(LightweightCharts.LineSeries);
 
 	const data = [
 		{ time: '1990-04-24', value: 0 },

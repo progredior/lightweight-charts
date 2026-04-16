@@ -1,15 +1,16 @@
 import { ensureDefined } from '../helpers/assertions';
 
-import { TimePoint } from './time-data';
+import { IHorzScaleBehavior } from './ihorz-scale-behavior';
+import { TickMark } from './tick-marks';
 
 interface CachedTick {
 	string: string;
 	tick: number;
 }
 
-export type FormatFunction = (timePoint: TimePoint) => string;
+export type FormatFunction = (tickMark: TickMark) => string;
 
-export class FormattedLabelsCache {
+export class FormattedLabelsCache<HorzScaleItem> {
 	private readonly _format: FormatFunction;
 	private readonly _maxSize: number;
 	private _actualSize: number = 0;
@@ -18,15 +19,18 @@ export class FormattedLabelsCache {
 	private _cache: Map<number, CachedTick> = new Map();
 	private _tick2Labels: Map<number, number> = new Map();
 
-	public constructor(format: FormatFunction, size: number = 50) {
+	private readonly _horzScaleBehavior: IHorzScaleBehavior<HorzScaleItem>;
+
+	public constructor(format: FormatFunction, horzScaleBehavior: IHorzScaleBehavior<HorzScaleItem>, size: number = 50) {
 		this._format = format;
+		this._horzScaleBehavior = horzScaleBehavior;
 		this._maxSize = size;
 	}
 
-	public format(value: TimePoint): string {
-		const cacheKey = value.businessDay === undefined
-			? new Date(value.timestamp * 1000).getTime()
-			: new Date(Date.UTC(value.businessDay.year, value.businessDay.month - 1, value.businessDay.day)).getTime();
+	public format(tickMark: TickMark): string {
+		const time = tickMark.time;
+
+		const cacheKey = this._horzScaleBehavior.cacheKey(time);
 
 		const tick = this._cache.get(cacheKey);
 		if (tick !== undefined) {
@@ -41,7 +45,7 @@ export class FormattedLabelsCache {
 			this._actualSize--;
 		}
 
-		const str = this._format(value);
+		const str = this._format(tickMark);
 		this._cache.set(cacheKey, { string: str, tick: this._usageTick });
 		this._tick2Labels.set(this._usageTick, cacheKey);
 		this._actualSize++;

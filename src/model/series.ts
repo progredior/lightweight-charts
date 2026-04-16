@@ -1,4 +1,4 @@
-import { IFormatter } from '../formatters/iformatter';
+import { IPriceFormatter } from '../formatters/iprice-formatter';
 import { PercentageFormatter } from '../formatters/percentage-formatter';
 import { PriceFormatter } from '../formatters/price-formatter';
 import { VolumeFormatter } from '../formatters/volume-formatter';
@@ -7,109 +7,118 @@ import { ensureNotNull } from '../helpers/assertions';
 import { IDestroyable } from '../helpers/idestroyable';
 import { isInteger, merge } from '../helpers/strict-type-checks';
 
-import { SeriesAreaPaneView } from '../views/pane/area-pane-view';
-import { SeriesBarsPaneView } from '../views/pane/bars-pane-view';
-import { SeriesCandlesticksPaneView } from '../views/pane/candlesticks-pane-view';
-import { SeriesHistogramPaneView } from '../views/pane/histogram-pane-view';
 import { IPaneView } from '../views/pane/ipane-view';
 import { IUpdatablePaneView } from '../views/pane/iupdatable-pane-view';
-import { SeriesLinePaneView } from '../views/pane/line-pane-view';
 import { PanePriceAxisView } from '../views/pane/pane-price-axis-view';
 import { SeriesHorizontalBaseLinePaneView } from '../views/pane/series-horizontal-base-line-pane-view';
-import { SeriesMarkersPaneView } from '../views/pane/series-markers-pane-view';
+import { SeriesLastPriceAnimationPaneView } from '../views/pane/series-last-price-animation-pane-view';
 import { SeriesPriceLinePaneView } from '../views/pane/series-price-line-pane-view';
 import { IPriceAxisView } from '../views/price-axis/iprice-axis-view';
 import { SeriesPriceAxisView } from '../views/price-axis/series-price-axis-view';
+import { ITimeAxisView } from '../views/time-axis/itime-axis-view';
 
 import { AutoscaleInfoImpl } from './autoscale-info-impl';
-import { BarPrice, BarPrices } from './bar';
-import { ChartModel } from './chart-model';
+import { BarPrice } from './bar';
+import { IChartModelBase } from './chart-model';
+import { CONFLATION_ERROR_MESSAGES } from './conflation/constants';
 import { Coordinate } from './coordinate';
 import { CustomPriceLine } from './custom-price-line';
+import { DataConflater } from './data-conflater';
 import { isDefaultPriceScale } from './default-price-scale';
+import { CustomConflationReducer, CustomData, CustomSeriesWhitespaceData, ICustomSeriesPaneView, WhitespaceCheck } from './icustom-series';
+import { PrimitiveHoveredItem, PrimitivePaneViewZOrder } from './ipane-primitive';
 import { FirstValue } from './iprice-data-source';
+import { ISeries, LastValueDataInternalResult, LastValueDataInternalResultWithoutData, MarkerData, SeriesDataAtTypeMap } from './iseries';
+import { ISeriesPrimitiveBase } from './iseries-primitive';
 import { Pane } from './pane';
 import { PlotRowValueIndex } from './plot-data';
-import { PlotRowSearchMode } from './plot-list';
+import { MismatchDirection } from './plot-list';
 import { PriceDataSource } from './price-data-source';
 import { PriceLineOptions } from './price-line-options';
 import { PriceRangeImpl } from './price-range-impl';
 import { PriceScale } from './price-scale';
 import { SeriesBarColorer } from './series-bar-colorer';
 import { createSeriesPlotList, SeriesPlotList, SeriesPlotRow } from './series-data';
-import { InternalSeriesMarker, SeriesMarker } from './series-markers';
 import {
 	AreaStyleOptions,
+	BaselineStyleOptions,
 	HistogramStyleOptions,
 	LineStyleOptions,
 	SeriesOptionsMap,
 	SeriesPartialOptionsMap,
 	SeriesType,
 } from './series-options';
-import { TimePoint, TimePointIndex } from './time-data';
+import { ISeriesPrimitivePaneViewWrapper, SeriesPrimitiveWrapper } from './series-primitive-wrapper';
+import { ISeriesCustomPaneView } from './series/pane-view';
+import { TimePointIndex } from './time-data';
+import { HorzScaleOptions } from './time-scale';
 
-export interface LastValueDataResult {
-	noData: boolean;
+type PrimitivePaneViewExtractor = (wrapper: SeriesPrimitiveWrapper) => readonly ISeriesPrimitivePaneViewWrapper[];
+function extractPrimitivePaneViews(
+	primitives: SeriesPrimitiveWrapper[],
+	extractor: PrimitivePaneViewExtractor,
+	zOrder: PrimitivePaneViewZOrder,
+	destination: IPaneView[]
+): void {
+	primitives.forEach((wrapper: SeriesPrimitiveWrapper) => {
+		extractor(wrapper).forEach((paneView: ISeriesPrimitivePaneViewWrapper) => {
+			if (paneView.zOrder() !== zOrder) {
+				return;
+			}
+			destination.push(paneView);
+		});
+	});
 }
 
-export interface LastValueDataResultWithoutData extends LastValueDataResult {
-	noData: true;
+function primitivePaneViewsExtractor(wrapper: SeriesPrimitiveWrapper): readonly ISeriesPrimitivePaneViewWrapper[] {
+	return wrapper.paneViews();
+}
+function primitivePricePaneViewsExtractor(wrapper: SeriesPrimitiveWrapper): readonly ISeriesPrimitivePaneViewWrapper[] {
+	return wrapper.priceAxisPaneViews();
+}
+function primitiveTimePaneViewsExtractor(wrapper: SeriesPrimitiveWrapper): readonly ISeriesPrimitivePaneViewWrapper[] {
+	return wrapper.timeAxisPaneViews();
+}
+const lineBasedSeries: SeriesType[] = ['Area', 'Line', 'Baseline'] as const;
+
+type CustomDataToPlotRowValueConverter<HorzScaleItem> = (item: CustomData<HorzScaleItem> | CustomSeriesWhitespaceData<HorzScaleItem>) => number[];
+
+export interface SeriesUpdateInfo {
+	lastBarUpdatedOrNewBarsAddedToTheRight: boolean;
+	historicalUpdate: boolean;
 }
 
-export interface LastValueDataResultWithData extends LastValueDataResult {
-	noData: false;
-	text: string;
-	formattedPriceAbsolute: string;
-	formattedPricePercentage: string;
-	color: string;
-	coordinate: Coordinate;
-	index: TimePointIndex;
-}
-
-export interface LastValueDataResultWithRawPrice extends LastValueDataResultWithData {
-	price: number;
-}
-
-export type LastValueDataResultWithoutRawPrice = LastValueDataResultWithoutData | LastValueDataResultWithData;
-
-export interface MarkerData {
-	price: BarPrice;
-	radius: number;
-}
-
-export interface SeriesDataAtTypeMap {
-	Bar: BarPrices;
-	Candlestick: BarPrices;
-	Area: BarPrice;
-	Line: BarPrice;
-	Histogram: BarPrice;
-}
-
-// TODO: uncomment following strings after fixing typescript bug
-// https://github.com/microsoft/TypeScript/issues/36981
-// export type SeriesOptionsInternal<T extends SeriesType = SeriesType> = Omit<SeriesPartialOptionsMap[T], 'overlay'>;
-// export type SeriesPartialOptionsInternal<T extends SeriesType = SeriesType> = Omit<SeriesPartialOptionsMap[T], 'overlay'>;
-
+// note that if would like to use `Omit` here - you can't due https://github.com/microsoft/TypeScript/issues/36981
 export type SeriesOptionsInternal<T extends SeriesType = SeriesType> = SeriesOptionsMap[T];
 export type SeriesPartialOptionsInternal<T extends SeriesType = SeriesType> = SeriesPartialOptionsMap[T];
 
-export class Series<T extends SeriesType = SeriesType> extends PriceDataSource implements IDestroyable {
+export class Series<T extends SeriesType> extends PriceDataSource implements IDestroyable, ISeries<SeriesType> {
 	private readonly _seriesType: T;
-	private _data: SeriesPlotList<T> = createSeriesPlotList();
+	private _data: SeriesPlotList<T> = createSeriesPlotList<T>();
 	private readonly _priceAxisViews: IPriceAxisView[];
 	private readonly _panePriceAxisView: PanePriceAxisView;
-	private _formatter!: IFormatter;
+	private _formatter!: IPriceFormatter;
 	private readonly _priceLineView: SeriesPriceLinePaneView = new SeriesPriceLinePaneView(this);
 	private readonly _customPriceLines: CustomPriceLine[] = [];
 	private readonly _baseHorizontalLineView: SeriesHorizontalBaseLinePaneView = new SeriesHorizontalBaseLinePaneView(this);
-	private _paneView!: IUpdatablePaneView;
-	private _barColorerCache: SeriesBarColorer | null = null;
+	private _paneView!: IUpdatablePaneView | ISeriesCustomPaneView;
+	private readonly _lastPriceAnimationPaneView: SeriesLastPriceAnimationPaneView | null = null;
+	private _barColorerCache: SeriesBarColorer<T> | null = null;
 	private readonly _options: SeriesOptionsInternal<T>;
-	private _markers: SeriesMarker<TimePoint>[] = [];
-	private _indexedMarkers: InternalSeriesMarker<TimePointIndex>[] = [];
-	private _markersPaneView!: SeriesMarkersPaneView;
+	private _animationTimeoutId: TimerId | null = null;
+	private _primitives: SeriesPrimitiveWrapper[] = [];
 
-	public constructor(model: ChartModel, options: SeriesOptionsInternal<T>, seriesType: T) {
+	private readonly _dataConflater: DataConflater<T> = new DataConflater<T>();
+	private readonly _conflationByFactorCache: Map<number, SeriesPlotList<T>> = new Map();
+	private _customConflationReducer: CustomConflationReducer<unknown> | null = null;
+
+	public constructor(
+		model: IChartModelBase,
+		seriesType: T,
+		options: SeriesOptionsInternal<T>,
+		createPaneView: (series: ISeries<T>, model: IChartModelBase, customPaneView?: ICustomSeriesPaneView<unknown>) => IUpdatablePaneView | ISeriesCustomPaneView,
+		customPaneView?: ICustomSeriesPaneView<unknown>
+	) {
 		super(model);
 		this._options = options;
 		this._seriesType = seriesType;
@@ -119,33 +128,34 @@ export class Series<T extends SeriesType = SeriesType> extends PriceDataSource i
 
 		this._panePriceAxisView = new PanePriceAxisView(priceAxisView, this, model);
 
+		if (lineBasedSeries.includes(this._seriesType)) {
+			this._lastPriceAnimationPaneView = new SeriesLastPriceAnimationPaneView(this as Series<'Area'> | Series<'Line'> | Series<'Baseline'>);
+		}
+
 		this._recreateFormatter();
 
-		this._recreatePaneViews();
+		this._paneView = createPaneView(this, this.model(), customPaneView);
+
+		if (this._seriesType === 'Custom') {
+			const paneView = this._paneView as ISeriesCustomPaneView;
+			if (paneView.conflationReducer) {
+				this.setCustomConflationReducer(paneView.conflationReducer);
+			}
+		}
 	}
 
 	public destroy(): void {
+		if (this._animationTimeoutId !== null) {
+			clearTimeout(this._animationTimeoutId);
+		}
 	}
 
 	public priceLineColor(lastBarColor: string): string {
 		return this._options.priceLineColor || lastBarColor;
 	}
 
-	public lastValueData(globalLast: boolean, withRawPrice?: false): LastValueDataResultWithoutRawPrice;
-	public lastValueData(globalLast: boolean, withRawPrice: true): LastValueDataResultWithRawPrice;
-
-	// returns object with:
-	// formatted price
-	// raw price (if withRawPrice)
-	// coordinate
-	// color
-	// or { "noData":true } if last value could not be found
-	// NOTE: should NEVER return null or undefined!
-	public lastValueData(
-		globalLast: boolean,
-		withRawPrice?: boolean
-	): LastValueDataResultWithoutRawPrice | LastValueDataResultWithRawPrice {
-		const noDataRes: LastValueDataResultWithoutData = { noData: true };
+	public lastValueData(globalLast: boolean): LastValueDataInternalResult {
+		const noDataRes: LastValueDataInternalResultWithoutData = { noData: true };
 
 		const priceScale = this.priceScale();
 
@@ -172,7 +182,7 @@ export class Series<T extends SeriesType = SeriesType> extends PriceDataSource i
 			bar = lastBar;
 			lastIndex = lastBar.index;
 		} else {
-			const endBar = this._data.search(visibleBars.right(), PlotRowSearchMode.NearestLeft);
+			const endBar = this._data.search(visibleBars.right(), MismatchDirection.NearestLeft);
 			if (endBar === null) {
 				return noDataRes;
 			}
@@ -191,7 +201,7 @@ export class Series<T extends SeriesType = SeriesType> extends PriceDataSource i
 
 		return {
 			noData: false,
-			price: withRawPrice ? price : undefined,
+			price,
 			text: priceScale.formatPrice(price, firstValue.value),
 			formattedPriceAbsolute: priceScale.formatPriceAbsolute(price),
 			formattedPricePercentage: priceScale.formatPricePercentage(price, firstValue.value),
@@ -201,7 +211,7 @@ export class Series<T extends SeriesType = SeriesType> extends PriceDataSource i
 		};
 	}
 
-	public barColorer(): SeriesBarColorer {
+	public barColorer(): SeriesBarColorer<T> {
 		if (this._barColorerCache !== null) {
 			return this._barColorerCache;
 		}
@@ -211,74 +221,79 @@ export class Series<T extends SeriesType = SeriesType> extends PriceDataSource i
 	}
 
 	public options(): Readonly<SeriesOptionsMap[T]> {
-		return this._options;
+		return this._options as SeriesOptionsMap[T];
 	}
 
 	public applyOptions(options: SeriesPartialOptionsInternal<T>): void {
-		const targetPriceScaleId = options.priceScaleId;
-		if (targetPriceScaleId !== undefined && targetPriceScaleId !== this._options.priceScaleId) {
+		const model = this.model();
+
+		const { priceScaleId, visible, priceFormat } = options;
+
+		if (priceScaleId !== undefined && priceScaleId !== this._options.priceScaleId) {
 			// series cannot do it itself, ask model
-			this.model().moveSeriesToScale(this, targetPriceScaleId);
+			model.moveSeriesToScale(this, priceScaleId);
 		}
+
+		if (visible !== undefined && visible !== this._options.visible) {
+			model.invalidateVisibleSeries();
+		}
+
+		// Check if conflation-related options are changing
+		const conflationOptionsChanged = options.conflationThresholdFactor !== undefined;
+
 		merge(this._options, options);
 
-		// eslint-disable-next-line deprecation/deprecation
-		if (this._priceScale !== null && options.scaleMargins !== undefined) {
-			this._priceScale.applyOptions({
-				// eslint-disable-next-line deprecation/deprecation
-				scaleMargins: options.scaleMargins,
-			});
+		if (conflationOptionsChanged) {
+			this._conflationByFactorCache.clear();
+
+			this.model().lightUpdate();
 		}
 
-		if (options.priceFormat !== undefined) {
+		if (priceFormat !== undefined) {
 			this._recreateFormatter();
+
+			// updated formatter might affect rendering  and as a consequence of this the width of price axis might be changed
+			// thus we need to force the chart to do a full update to apply changes correctly
+			// full update is quite heavy operation in terms of performance
+			// but updating formatter looks like quite rare so forcing a full update here shouldn't affect the performance a lot
+			model.fullUpdate();
 		}
 
-		this.model().updateSource(this);
+		model.updateSource(this);
+
+		// a series might affect crosshair by some options (like crosshair markers)
+		// that's why we need to update crosshair as well
+		model.updateCrosshair();
+
+		this._paneView.update('options');
 	}
 
-	public clearData(): void {
-		this._data.clear();
+	public setData(data: readonly SeriesPlotRow<T>[], updateInfo?: SeriesUpdateInfo): void {
+		this._data.setData(data);
 
-		// we must either re-create pane view on clear data
-		// or clear all caches inside pane views
-		// but currently we can't separate update/append last bar and full data replacement (update vs setData) in pane views invalidation
-		// so let's just re-create all views
-		this._recreatePaneViews();
-	}
+		this._conflationByFactorCache.clear();
 
-	public updateData(data: readonly SeriesPlotRow<T>[], clearData: boolean): void {
-		if (clearData) {
-			this._data.clear();
+		const ts = this.model().timeScale();
+		const tsOptions = ts.options();
+		if (tsOptions.enableConflation && tsOptions.precomputeConflationOnInit) {
+			this._precomputeConflationLevels(tsOptions.precomputeConflationPriority);
 		}
-
-		this._data.merge(data);
-
-		this._recalculateMarkers();
 
 		this._paneView.update('data');
-		this._markersPaneView.update('data');
+
+		if (this._lastPriceAnimationPaneView !== null) {
+			if (updateInfo && updateInfo.lastBarUpdatedOrNewBarsAddedToTheRight) {
+				this._lastPriceAnimationPaneView.onNewRealtimeDataReceived();
+			} else if (data.length === 0) {
+				this._lastPriceAnimationPaneView.onDataCleared();
+			}
+		}
 
 		const sourcePane = this.model().paneForSource(this);
 		this.model().recalculatePane(sourcePane);
 		this.model().updateSource(this);
 		this.model().updateCrosshair();
 		this.model().lightUpdate();
-	}
-
-	public setMarkers(data: SeriesMarker<TimePoint>[]): void {
-		this._markers = data.map<SeriesMarker<TimePoint>>((item: SeriesMarker<TimePoint>) => ({ ...item }));
-		this._recalculateMarkers();
-		const sourcePane = this.model().paneForSource(this);
-		this._markersPaneView.update('data');
-		this.model().recalculatePane(sourcePane);
-		this.model().updateSource(this);
-		this.model().updateCrosshair();
-		this.model().lightUpdate();
-	}
-
-	public indexedMarkers(): InternalSeriesMarker<TimePointIndex>[] {
-		return this._indexedMarkers;
 	}
 
 	public createPriceLine(options: PriceLineOptions): CustomPriceLine {
@@ -294,6 +309,10 @@ export class Series<T extends SeriesType = SeriesType> extends PriceDataSource i
 			this._customPriceLines.splice(index, 1);
 		}
 		this.model().updateSource(this);
+	}
+
+	public priceLines(): CustomPriceLine[] {
+		return this._customPriceLines;
 	}
 
 	public seriesType(): T {
@@ -319,11 +338,93 @@ export class Series<T extends SeriesType = SeriesType> extends PriceDataSource i
 		}
 
 		const startTimePoint = visibleBars.left();
-		return this._data.search(startTimePoint, PlotRowSearchMode.NearestRight);
+		return this._data.search(startTimePoint, MismatchDirection.NearestRight);
 	}
 
 	public bars(): SeriesPlotList<T> {
 		return this._data;
+	}
+
+	public setCustomConflationReducer(reducer: CustomConflationReducer<unknown>): void {
+		this._customConflationReducer = reducer;
+		// reset cache to respect new reducer
+		this._conflationByFactorCache.clear();
+	}
+
+	/**
+	 * Check if conflation is currently enabled for this series.
+	 */
+	public isConflationEnabled(): boolean {
+		const timeScale = this.model().timeScale();
+		if (!timeScale.options().enableConflation) {
+			return false;
+		}
+
+		return this._calculateConflationFactor() > 1;
+	}
+
+	/**
+	 * Efficiently update conflation when only the last data point changes.
+	 * This avoids rebuilding all conflated chunks.
+	 */
+	public updateLastConflatedChunk(newLastRow: SeriesPlotRow<T>): void {
+		if (!this.isConflationEnabled()) {
+			return;
+		}
+
+		const conflationFactor = this._calculateConflationFactor();
+
+		if (!this._conflationByFactorCache.has(conflationFactor)) {
+			return;
+		}
+
+		const isCustomSeries = this._seriesType === 'Custom';
+		const customReducer = isCustomSeries ? this._customConflationReducer || undefined : undefined;
+		const priceValueBuilder = isCustomSeries && (this._paneView as ISeriesCustomPaneView<unknown>).priceValueBuilder
+			? (item: unknown): number[] => {
+				const customPaneView = this._paneView as ISeriesCustomPaneView<unknown>;
+				const plotRow = item as Parameters<NonNullable<ISeriesCustomPaneView<unknown>['priceValueBuilder']>>[0];
+				const result = customPaneView.priceValueBuilder(plotRow);
+				return Array.isArray(result) ? result : [typeof result === 'number' ? result : 0];
+			}
+			: undefined;
+
+		const updatedConflatedRows = this._dataConflater.updateLastConflatedChunk(
+			this._data.rows(),
+			newLastRow,
+			conflationFactor,
+			customReducer,
+			isCustomSeries,
+			priceValueBuilder
+		);
+
+		const conflatedList = createSeriesPlotList<T>();
+		conflatedList.setData(updatedConflatedRows);
+		this._conflationByFactorCache.set(conflationFactor, conflatedList);
+	}
+
+	public conflatedBars(): SeriesPlotList<T> {
+		const timeScale = this.model().timeScale();
+		const conflationEnabled = timeScale.options().enableConflation;
+
+		if (this._seriesType === 'Custom' && this._customConflationReducer === null) {
+			return this._data;
+		}
+
+		if (!conflationEnabled) {
+			return this._data;
+		}
+
+		const factor = this._calculateConflationFactor();
+
+		const cached = this._conflationByFactorCache.get(factor);
+		if (cached) {
+			return cached;
+		}
+
+		this._regenerateConflatedDataByFactor(factor);
+		const built = this._conflationByFactorCache.get(factor);
+		return built ?? this._data;
 	}
 
 	public dataAt(time: TimePointIndex): SeriesDataAtTypeMap[SeriesType] | null {
@@ -331,7 +432,7 @@ export class Series<T extends SeriesType = SeriesType> extends PriceDataSource i
 		if (prices === null) {
 			return null;
 		}
-		if (this._seriesType === 'Bar' || this._seriesType === 'Candlestick') {
+		if (this._seriesType === 'Bar' || this._seriesType === 'Candlestick' || this._seriesType === 'Custom') {
 			return {
 				open: prices.value[PlotRowValueIndex.Open] as BarPrice,
 				high: prices.value[PlotRowValueIndex.High] as BarPrice,
@@ -343,6 +444,29 @@ export class Series<T extends SeriesType = SeriesType> extends PriceDataSource i
 		}
 	}
 
+	public topPaneViews(pane: Pane): readonly IPaneView[] {
+		const res: IPaneView[] = [];
+		extractPrimitivePaneViews(this._primitives, primitivePaneViewsExtractor, 'top', res);
+		const animationPaneView = this._lastPriceAnimationPaneView;
+		if (animationPaneView === null || !animationPaneView.visible()) {
+			return res;
+		}
+
+		if (this._animationTimeoutId === null && animationPaneView.animationActive()) {
+			this._animationTimeoutId = setTimeout(
+				() => {
+					this._animationTimeoutId = null;
+					this.model().cursorUpdate();
+				},
+				0
+			);
+		}
+
+		animationPaneView.invalidateStage();
+		res.unshift(animationPaneView);
+		return res;
+	}
+
 	public paneViews(): readonly IPaneView[] {
 		const res: IPaneView[] = [];
 
@@ -350,25 +474,66 @@ export class Series<T extends SeriesType = SeriesType> extends PriceDataSource i
 			res.push(this._baseHorizontalLineView);
 		}
 
-		for (const customPriceLine of this._customPriceLines) {
-			res.push(...customPriceLine.paneViews());
-		}
+		res.push(
+			this._paneView,
+			this._priceLineView
+		);
 
-		res.push(this._paneView);
-		res.push(this._priceLineView);
-
-		res.push(this._panePriceAxisView);
-		res.push(this._markersPaneView);
+		const priceLineViews = this._customPriceLines.map((line: CustomPriceLine) => line.paneView());
+		res.push(...priceLineViews);
+		extractPrimitivePaneViews(this._primitives, primitivePaneViewsExtractor, 'normal', res);
 
 		return res;
 	}
 
-	public priceAxisViews(pane: Pane, priceScale: PriceScale): readonly IPriceAxisView[] {
-		const result = (priceScale === this._priceScale || this._isOverlay()) ? [...this._priceAxisViews] : [];
+	public bottomPaneViews(): readonly IPaneView[] {
+		return this._extractPaneViews(primitivePaneViewsExtractor, 'bottom');
+	}
+
+	public pricePaneViews(zOrder: PrimitivePaneViewZOrder): readonly IPaneView[] {
+		return this._extractPaneViews(primitivePricePaneViewsExtractor, zOrder);
+	}
+
+	public timePaneViews(zOrder: PrimitivePaneViewZOrder): readonly IPaneView[] {
+		return this._extractPaneViews(primitiveTimePaneViewsExtractor, zOrder);
+	}
+
+	public primitiveHitTest(x: Coordinate, y: Coordinate): PrimitiveHoveredItem[] {
+		return this._primitives
+			.map((primitive: SeriesPrimitiveWrapper) => primitive.hitTest(x, y))
+			.filter(
+				(result: PrimitiveHoveredItem | null): result is PrimitiveHoveredItem =>
+					result !== null
+			);
+	}
+
+	public override labelPaneViews(): readonly IPaneView[] {
+		return [
+			this._panePriceAxisView,
+			...this._customPriceLines.map((line: CustomPriceLine) => line.labelPaneView()),
+		];
+	}
+
+	public override priceAxisViews(pane: Pane, priceScale: PriceScale): readonly IPriceAxisView[] {
+		if (priceScale !== this._priceScale && !this._isOverlay()) {
+			return [];
+		}
+		const result = [...this._priceAxisViews];
 		for (const customPriceLine of this._customPriceLines) {
 			result.push(customPriceLine.priceAxisView());
 		}
+		this._primitives.forEach((wrapper: SeriesPrimitiveWrapper) => {
+			result.push(...wrapper.priceAxisViews());
+		});
 		return result;
+	}
+
+	public override timeAxisViews(): readonly ITimeAxisView[] {
+		const res: ITimeAxisView[] = [];
+		this._primitives.forEach((wrapper: SeriesPrimitiveWrapper) => {
+			res.push(...wrapper.timeAxisViews());
+		});
+		return res;
 	}
 
 	public autoscaleInfo(startTimePoint: TimePointIndex, endTimePoint: TimePointIndex): AutoscaleInfoImpl | null {
@@ -383,17 +548,17 @@ export class Series<T extends SeriesType = SeriesType> extends PriceDataSource i
 		return this._autoscaleInfoImpl(startTimePoint, endTimePoint);
 	}
 
-	public minMove(): number {
-		return this._options.priceFormat.minMove;
+	public base(): number {
+		const priceFormat = this._options.priceFormat;
+		return priceFormat.base ?? (1 / priceFormat.minMove);
 	}
 
-	public formatter(): IFormatter {
+	public formatter(): IPriceFormatter {
 		return this._formatter;
 	}
 
 	public updateAllViews(): void {
 		this._paneView.update();
-		this._markersPaneView.update();
 
 		for (const priceAxisView of this._priceAxisViews) {
 			priceAxisView.update();
@@ -405,15 +570,18 @@ export class Series<T extends SeriesType = SeriesType> extends PriceDataSource i
 
 		this._priceLineView.update();
 		this._baseHorizontalLineView.update();
+		this._lastPriceAnimationPaneView?.update();
+
+		this._primitives.forEach((wrapper: SeriesPrimitiveWrapper) => wrapper.updateAllViews());
 	}
 
-	public priceScale(): PriceScale {
-		return ensureNotNull(this._priceScale);
+	public override priceScale(): PriceScale {
+		return ensureNotNull(super.priceScale());
 	}
 
 	public markerDataAtIndex(index: TimePointIndex): MarkerData | null {
-		const getValue = (this._seriesType === 'Line' || this._seriesType === 'Area') &&
-			(this._options as (LineStyleOptions | AreaStyleOptions)).crosshairMarkerVisible;
+		const getValue = (this._seriesType === 'Line' || this._seriesType === 'Area' || this._seriesType === 'Baseline') &&
+			(this._options as (LineStyleOptions | AreaStyleOptions | BaselineStyleOptions)).crosshairMarkerVisible;
 
 		if (!getValue) {
 			return null;
@@ -424,11 +592,48 @@ export class Series<T extends SeriesType = SeriesType> extends PriceDataSource i
 		}
 		const price = bar.value[PlotRowValueIndex.Close] as BarPrice;
 		const radius = this._markerRadius();
-		return { price, radius };
+		const borderColor = this._markerBorderColor();
+		const borderWidth = this._markerBorderWidth();
+		const backgroundColor = this._markerBackgroundColor(index);
+		return { price, radius, borderColor, borderWidth, backgroundColor };
 	}
 
 	public title(): string {
 		return this._options.title;
+	}
+
+	public override visible(): boolean {
+		return this._options.visible;
+	}
+
+	public attachPrimitive(primitive: ISeriesPrimitiveBase): void {
+		this._primitives.push(new SeriesPrimitiveWrapper(primitive, this));
+	}
+
+	public detachPrimitive(source: ISeriesPrimitiveBase): void {
+		this._primitives = this._primitives.filter((wrapper: SeriesPrimitiveWrapper) => wrapper.primitive() !== source);
+	}
+
+	public customSeriesPlotValuesBuilder(): CustomDataToPlotRowValueConverter<unknown> | undefined {
+		if (this._seriesType !== 'Custom') {
+			return undefined;
+		}
+		return (data: CustomData<unknown> | CustomSeriesWhitespaceData<unknown>) => {
+			return (this._paneView as ISeriesCustomPaneView).priceValueBuilder(data);
+		};
+	}
+
+	public customSeriesWhitespaceCheck<HorzScaleItem>(): WhitespaceCheck<HorzScaleItem> | undefined {
+		if (this._seriesType !== 'Custom') {
+			return undefined;
+		}
+		return (data: CustomData<HorzScaleItem> | CustomSeriesWhitespaceData<HorzScaleItem>): data is CustomSeriesWhitespaceData<HorzScaleItem> => {
+			return (this._paneView as ISeriesCustomPaneView).isWhitespace(data);
+		};
+	}
+
+	public fulfilledIndices(): readonly TimePointIndex[] {
+		return this._data.indices();
 	}
 
 	private _isOverlay(): boolean {
@@ -443,37 +648,101 @@ export class Series<T extends SeriesType = SeriesType> extends PriceDataSource i
 
 		// TODO: refactor this
 		// series data is strongly hardcoded to keep bars
-		const plots = this._seriesType === 'Line' || this._seriesType === 'Area' || this._seriesType === 'Histogram'
+		const plots = this._seriesType === 'Line' || this._seriesType === 'Area' || this._seriesType === 'Baseline' || this._seriesType === 'Histogram'
 			? [PlotRowValueIndex.Close]
 			: [PlotRowValueIndex.Low, PlotRowValueIndex.High];
 
 		const barsMinMax = this._data.minMaxOnRangeCached(startTimePoint, endTimePoint, plots);
 
 		let range = barsMinMax !== null ? new PriceRangeImpl(barsMinMax.min, barsMinMax.max) : null;
-
+		let margins = null;
 		if (this.seriesType() === 'Histogram') {
 			const base = (this._options as HistogramStyleOptions).base;
 			const rangeWithBase = new PriceRangeImpl(base, base);
 			range = range !== null ? range.merge(rangeWithBase) : rangeWithBase;
 		}
 
-		return new AutoscaleInfoImpl(range,	this._markersPaneView.autoScaleMargins());
+		this._primitives.forEach((primitive: SeriesPrimitiveWrapper) => {
+			const primitiveAutoscale = primitive.autoscaleInfo(
+				startTimePoint,
+				endTimePoint
+			);
+
+			if (primitiveAutoscale?.priceRange) {
+				const primitiveRange = new PriceRangeImpl(
+					primitiveAutoscale.priceRange.minValue,
+					primitiveAutoscale.priceRange.maxValue
+				);
+				range = range !== null ? range.merge(primitiveRange) : primitiveRange;
+			}
+			if (primitiveAutoscale?.margins) {
+				margins = primitiveAutoscale.margins;
+			}
+		});
+
+		return new AutoscaleInfoImpl(range, margins);
 	}
 
 	private _markerRadius(): number {
 		switch (this._seriesType) {
 			case 'Line':
 			case 'Area':
-				return (this._options as (LineStyleOptions | AreaStyleOptions)).crosshairMarkerRadius;
+			case 'Baseline':
+				return (this._options as (LineStyleOptions | AreaStyleOptions | BaselineStyleOptions)).crosshairMarkerRadius;
 		}
 
 		return 0;
 	}
 
+	private _markerBorderColor(): string | null {
+		switch (this._seriesType) {
+			case 'Line':
+			case 'Area':
+			case 'Baseline': {
+				const crosshairMarkerBorderColor = (this._options as (LineStyleOptions | AreaStyleOptions | BaselineStyleOptions)).crosshairMarkerBorderColor;
+				if (crosshairMarkerBorderColor.length !== 0) {
+					return crosshairMarkerBorderColor;
+				}
+			}
+		}
+
+		return null;
+	}
+
+	private _markerBorderWidth(): number {
+		switch (this._seriesType) {
+			case 'Line':
+			case 'Area':
+			case 'Baseline':
+				return (this._options as (LineStyleOptions | AreaStyleOptions | BaselineStyleOptions)).crosshairMarkerBorderWidth;
+		}
+
+		return 0;
+	}
+
+	private _markerBackgroundColor(index: TimePointIndex): string {
+		switch (this._seriesType) {
+			case 'Line':
+			case 'Area':
+			case 'Baseline': {
+				const crosshairMarkerBackgroundColor = (this._options as (LineStyleOptions | AreaStyleOptions | BaselineStyleOptions)).crosshairMarkerBackgroundColor;
+				if (crosshairMarkerBackgroundColor.length !== 0) {
+					return crosshairMarkerBackgroundColor;
+				}
+			}
+		}
+
+		return this.barColorer().barStyle(index).barColor;
+	}
+
 	private _recreateFormatter(): void {
 		switch (this._options.priceFormat.type) {
 			case 'custom': {
-				this._formatter = { format: this._options.priceFormat.formatter };
+				const formatter = this._options.priceFormat.formatter;
+				this._formatter = {
+					format: formatter,
+					formatTickmarks: this._options.priceFormat.tickmarksFormatter ?? ((prices: readonly BarPrice[]) => prices.map(formatter)),
+				};
 				break;
 			}
 			case 'volume': {
@@ -488,9 +757,7 @@ export class Series<T extends SeriesType = SeriesType> extends PriceDataSource i
 				const priceScale = Math.pow(10, this._options.priceFormat.precision);
 				this._formatter = new PriceFormatter(
 					priceScale,
-					this._options.priceFormat.minMove * priceScale,
-					false,
-					undefined
+					this._options.priceFormat.minMove * priceScale
 				);
 			}
 		}
@@ -500,65 +767,103 @@ export class Series<T extends SeriesType = SeriesType> extends PriceDataSource i
 		}
 	}
 
-	private _recalculateMarkers(): void {
+	private _extractPaneViews(extractor: PrimitivePaneViewExtractor, zOrder: PrimitivePaneViewZOrder): readonly IPaneView[] {
+		const res: IPaneView[] = [];
+		extractPrimitivePaneViews(this._primitives, extractor, zOrder, res);
+		return res;
+	}
+
+	private _calculateConflationFactor(): number {
+		const { barSpacing, devicePixelRatio, effectiveSmoothing } = this._getConflationParams();
+		return this._dataConflater.calculateConflationLevelWithSmoothing(
+			barSpacing,
+			devicePixelRatio,
+			effectiveSmoothing
+		);
+	}
+
+	private _getConflationParams(): { barSpacing: number; devicePixelRatio: number; effectiveSmoothing: number } {
 		const timeScale = this.model().timeScale();
-		if (timeScale.isEmpty() || this._data.size() === 0) {
-			this._indexedMarkers = [];
+		const barSpacing = timeScale.barSpacing();
+		const devicePixelRatio = window.devicePixelRatio || 1;
+		const globalSmoothing = timeScale.options().conflationThresholdFactor;
+		const seriesSmoothing = this._options.conflationThresholdFactor;
+		const effectiveSmoothing = seriesSmoothing ?? globalSmoothing ?? 1.0;
+
+		return { barSpacing, devicePixelRatio, effectiveSmoothing };
+	}
+
+	private _buildConflatedListByFactor(factor: number): SeriesPlotList<T> {
+		const originalRows = this._data.rows();
+		let conflatedRows: readonly SeriesPlotRow<T>[];
+		if (this._seriesType === 'Custom' && this._customConflationReducer !== null) {
+			const priceValueBuilder = this.customSeriesPlotValuesBuilder();
+			if (!priceValueBuilder) {
+				throw new Error(CONFLATION_ERROR_MESSAGES.missingPriceValueBuilder);
+			}
+			conflatedRows = this._dataConflater.conflateByFactor(
+				originalRows,
+				factor,
+				this._customConflationReducer,
+				true,
+				(item: unknown) => priceValueBuilder(item as CustomData<unknown>)
+			);
+		} else {
+			conflatedRows = this._dataConflater.conflateByFactor(originalRows, factor);
+		}
+		const list = createSeriesPlotList<T>();
+		list.setData(conflatedRows);
+		return list;
+	}
+
+	private _regenerateConflatedDataByFactor(factor: number): void {
+		const list = this._buildConflatedListByFactor(factor);
+		this._conflationByFactorCache.set(factor, list);
+	}
+
+	private _precomputeConflationLevels(priority: HorzScaleOptions['precomputeConflationPriority']): void {
+		if (
+			this._seriesType === 'Custom' &&
+			(this._customConflationReducer === null ||
+				!this.customSeriesPlotValuesBuilder())
+		) {
 			return;
 		}
 
-		const firstDataIndex = ensureNotNull(this._data.firstIndex());
-
-		this._indexedMarkers = this._markers.map<InternalSeriesMarker<TimePointIndex>>((marker: SeriesMarker<TimePoint>, index: number) => {
-			// the first find index on the time scale (across all series)
-			const timePointIndex = ensureNotNull(timeScale.timeToIndex(marker.time, true));
-
-			// and then search that index inside the series data
-			const searchMode = timePointIndex < firstDataIndex ? PlotRowSearchMode.NearestRight : PlotRowSearchMode.NearestLeft;
-			const seriesDataIndex = ensureNotNull(this._data.search(timePointIndex, searchMode)).index;
-			return {
-				time: seriesDataIndex,
-				position: marker.position,
-				shape: marker.shape,
-				color: marker.color,
-				id: marker.id,
-				internalId: index,
-				text: marker.text,
-				size: marker.size,
+		// Clear precomputed cache when data changes
+		this._conflationByFactorCache.clear();
+		const conflateFactors = this.model().timeScale().possibleConflationFactors();
+		for (const lvl of conflateFactors) {
+			const task = () => {
+				this._precomputeConflationLevel(lvl);
 			};
-		});
+			// Use Prioritized Task Scheduling API if available
+			const globalObj = ((typeof window === 'object' && window) || (typeof self === 'object' && self)) as unknown as {
+				scheduler?: {
+					postTask?: (cb: () => void, opts: { priority: 'background' | 'user-visible' | 'user-blocking' }) => Promise<void>;
+				};
+			} | undefined;
+
+			if (globalObj?.scheduler?.postTask) {
+				void globalObj.scheduler.postTask(() => { task(); }, { priority });
+			} else {
+				void Promise.resolve().then(() => task());
+			}
+		}
 	}
 
-	private _recreatePaneViews(): void {
-		this._markersPaneView = new SeriesMarkersPaneView(this, this.model());
-
-		switch (this._seriesType) {
-			case 'Bar': {
-				this._paneView = new SeriesBarsPaneView(this as Series<'Bar'>, this.model());
-				break;
-			}
-
-			case 'Candlestick': {
-				this._paneView = new SeriesCandlesticksPaneView(this as Series<'Candlestick'>, this.model());
-				break;
-			}
-
-			case 'Line': {
-				this._paneView = new SeriesLinePaneView(this as Series<'Line'>, this.model());
-				break;
-			}
-
-			case 'Area': {
-				this._paneView = new SeriesAreaPaneView(this as Series<'Area'>, this.model());
-				break;
-			}
-
-			case 'Histogram': {
-				this._paneView = new SeriesHistogramPaneView(this as Series<'Histogram'>, this.model());
-				break;
-			}
-
-			default: throw Error('Unknown chart style assigned: ' + this._seriesType);
+	private _precomputeConflationLevel(factor: number): void {
+		// Check if already cached
+		if (this._conflationByFactorCache.has(factor)) {
+			return;
 		}
+
+		const originalRows = this._data.rows();
+		if (originalRows.length === 0) {
+			return;
+		}
+
+		const list = this._buildConflatedListByFactor(factor);
+		this._conflationByFactorCache.set(factor, list);
 	}
 }

@@ -23,14 +23,15 @@ function generateData() {
 }
 
 function runTestCase(container) {
-	const chart = LightweightCharts.createChart(container, {
+	const chart = window.chart = LightweightCharts.createChart(container, {
 		timeScale: {
 			rightOffset: 10,
 			barSpacing: 12,
 		},
+		layout: { attributionLogo: false },
 	});
 
-	const mainSeries = chart.addCandlestickSeries();
+	const mainSeries = chart.addSeries(LightweightCharts.CandlestickSeries);
 
 	mainSeries.setData(generateData());
 }

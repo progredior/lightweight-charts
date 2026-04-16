@@ -17,9 +17,9 @@ function generateData() {
 }
 
 function runTestCase(container) {
-	const chart = LightweightCharts.createChart(container);
+	const chart = window.chart = LightweightCharts.createChart(container, { layout: { attributionLogo: false } });
 
-	const mainSeries = chart.addHistogramSeries();
+	const mainSeries = chart.addSeries(LightweightCharts.HistogramSeries);
 
 	mainSeries.setData(generateData());
 }

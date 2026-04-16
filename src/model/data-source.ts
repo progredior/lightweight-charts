@@ -27,16 +27,19 @@ export abstract class DataSource implements IDataSource {
 		this._priceScale = priceScale;
 	}
 
-	public priceAxisViews(pane?: Pane, priceScale?: PriceScale): readonly IPriceAxisView[] {
-		return [];
-	}
+	public abstract priceAxisViews(pane?: Pane, priceScale?: PriceScale): readonly IPriceAxisView[];
+	public abstract paneViews(pane?: Pane): readonly IPaneView[];
 
-	public paneViews(pane?: Pane): readonly IPaneView[] {
+	public labelPaneViews(pane?: Pane): readonly IPaneView[] {
 		return [];
 	}
 
 	public timeAxisViews(): readonly ITimeAxisView[] {
 		return [];
+	}
+
+	public visible(): boolean {
+		return true;
 	}
 
 	public abstract updateAllViews(): void;

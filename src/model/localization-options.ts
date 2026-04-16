@@ -1,29 +1,79 @@
-import { PriceFormatterFn } from './price-formatter-fn';
-import { BusinessDay, UTCTimestamp } from './time-data';
+import { Time } from './horz-scale-behavior-time/types';
+import {
+	PercentageFormatterFn,
+	PriceFormatterFn,
+	TickmarksPercentageFormatterFn,
+	TickmarksPriceFormatterFn,
+} from './price-formatter-fn';
 
-export type TimeFormatterFn = (time: BusinessDay | UTCTimestamp) => string;
+/**
+ * A custom function used to override formatting of a time to a string.
+ */
+export type TimeFormatterFn<HorzScaleItem = Time> = (time: HorzScaleItem) => string;
 
-export interface LocalizationOptions {
+/**
+ * Represents basic localization options
+ */
+export interface LocalizationOptionsBase {
 	/**
-	 * Current locale, which will be used for formatting dates.
-	 * {@link https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Intl#Locale_identification_and_negotiation}
+	 * Current locale used to format dates. Uses the browser's language settings by default.
+	 *
+	 * @see https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Intl#Locale_identification_and_negotiation
+	 * @defaultValue `navigator.language`
 	 */
 	locale: string;
 
 	/**
-	 * User-defined function for price formatting. Could be used for some specific cases, that could not be covered with PriceFormat
+	 * Override formatting of the price scale tick marks, labels and crosshair labels. Can be used for cases that can't be covered with built-in price formats.
+	 *
+	 * @see {@link PriceFormatCustom}
+	 * @defaultValue `undefined`
 	 */
 	priceFormatter?: PriceFormatterFn;
 
 	/**
-	 * User-defined function for time formatting.
+	 * Overrides the formatting of price scale tick marks. Use this to define formatting rules based on all provided price values.
+	 *
+	 * @defaultValue `undefined`
 	 */
-	timeFormatter?: TimeFormatterFn;
+	tickmarksPriceFormatter?: TickmarksPriceFormatterFn;
+
+	/**
+	 * Overrides the formatting of percentage scale tick marks.
+	 *
+	 * @defaultValue `undefined`
+	 */
+	percentageFormatter?: PercentageFormatterFn;
+
+	/**
+	 * Override formatting of the percentage scale tick marks. Can be used if formatting should be adjusted based on all the values being formatted
+	 *
+	 * @defaultValue `undefined`
+	 */
+	tickmarksPercentageFormatter?: TickmarksPercentageFormatterFn;
+
+}
+
+/**
+ * Represents options for formatting dates, times, and prices according to a locale.
+ */
+export interface LocalizationOptions<HorzScaleItem> extends LocalizationOptionsBase {
+
+	/**
+	 * Override formatting of the time scale crosshair label.
+	 *
+	 * @defaultValue `undefined`
+	 */
+	timeFormatter?: TimeFormatterFn<HorzScaleItem>;
 
 	/**
 	 * Date formatting string.
-	 * Might contains `yyyy`, `yy`, `MMMM`, `MMM`, `MM` and `dd` literals which will be replaced with corresponding date's value.
-	 * Ignored if timeFormatter has been specified.
+	 *
+	 * Can contain `yyyy`, `yy`, `MMMM`, `MMM`, `MM` and `dd` literals which will be replaced with corresponding date's value.
+	 *
+	 * Ignored if {@link timeFormatter} has been specified.
+	 *
+	 * @defaultValue `'dd MMM \'yy'`
 	 */
 	dateFormat: string;
 }

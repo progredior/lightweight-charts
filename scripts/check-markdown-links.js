@@ -4,12 +4,53 @@
  * This script checks that all local links in markdown files are valid (include anchors)
  */
 
-const fs = require('fs');
-const path = require('path');
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const glob = require('glob');
-const markdown = require('markdown-it');
-const markdownAnchors = require('markdown-it-anchor');
+import { glob } from 'glob';
+import markdown from 'markdown-it';
+import markdownAnchors from 'markdown-it-anchor';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const websiteRoot = normalizePath(path.join(__dirname, '../website/'));
+
+const versionsPath = normalizePath(path.join(websiteRoot, 'versions.json'));
+
+function readJsonFileSync(jsonPath) {
+	const data = fs.readFileSync(jsonPath, 'utf-8');
+	return JSON.parse(data);
+}
+const versions = readJsonFileSync(versionsPath);
+
+const websiteDocsFolders = [
+	normalizePath(path.join(websiteRoot, '/docs/')),
+	...versions.map(version => normalizePath(path.join(websiteRoot, `/versioned_docs/version-${version}/`))),
+	websiteRoot,
+];
+
+function isOutOfFolder(filePath, folderPath) {
+	const relativePath = normalizePath(path.relative(folderPath, filePath));
+	return relativePath.startsWith('../');
+}
+
+function docsRootForPath(filePath) {
+	filePath = path.resolve(filePath);
+
+	for (const websiteDocsFolder of websiteDocsFolders) {
+		if (!isOutOfFolder(filePath, websiteDocsFolder)) {
+			return websiteDocsFolder;
+		}
+	}
+
+	return null;
+}
+
+function isFromWebsiteFolder(filePath) {
+	return docsRootForPath(filePath) !== null;
+}
 
 function extractLinks(filePath, tokens, parentLineNumber) {
 	const result = [];
@@ -34,8 +75,18 @@ function extractLinks(filePath, tokens, parentLineNumber) {
 			continue;
 		}
 
+		let linkToFilePath;
+
+		// if a link is inside website docs then we should treat links started from `/` a bit differently
+		const docsRoot = docsRootForPath(filePath);
+		if (urlPrefix.startsWith('/') && docsRoot !== null) {
+			linkToFilePath = path.join(docsRoot, urlPrefix);
+		} else {
+			linkToFilePath = urlPrefix.length === 0 ? filePath : path.join(filePath, '..', urlPrefix);
+		}
+
 		const markdownLink = {
-			filePath: normalizePath(urlPrefix.length === 0 ? filePath : path.join(filePath, '..', urlPrefix)),
+			filePath: normalizePath(linkToFilePath),
 			lineNumber: tokenLineNumber,
 		};
 
@@ -71,7 +122,7 @@ function normalizePath(filePath) {
 	return path.normalize(filePath).replace(/\\/g, '/');
 }
 
-function collectFilesData(inputFiles) {
+function collectFilesData(inputFiles, checkWebsiteLinks) {
 	const md = markdown({ html: true })
 		.use(
 			markdownAnchors,
@@ -86,7 +137,7 @@ function collectFilesData(inputFiles) {
 						.replace(/-+/g, '-');
 
 					if (result.charAt(0) === '-') {
-						return result.substr(1);
+						return result.slice(1);
 					}
 
 					return result;
@@ -103,12 +154,16 @@ function collectFilesData(inputFiles) {
 			continue;
 		}
 
-		if (!fs.existsSync(filePath)) {
-			throw new Error(`File or directory "${filePath}" doesn't exist`);
-		}
-
 		if (path.extname(filePath) !== '.md') {
 			continue;
+		}
+
+		if (!checkWebsiteLinks && isFromWebsiteFolder(filePath)) {
+			continue;
+		}
+
+		if (!fs.existsSync(filePath)) {
+			throw new Error(`File or directory "${filePath}" doesn't exist`);
 		}
 
 		const fileContent = fs.readFileSync(filePath, { encoding: 'utf-8' });
@@ -160,17 +215,22 @@ function generateErrors(filesData) {
 }
 
 function main() {
+	const checkWebsiteLinks = process.argv.includes('--check-website-links');
+
 	const files = glob.sync('**/*.md', {
 		dot: true,
 		nodir: true,
-		ignore: '**/node_modules/**',
+		ignore: [
+			'**/node_modules/**',
+			'**/docs/api/**',
+		],
 	});
 
 	let filesData;
 	try {
-		filesData = collectFilesData(files);
+		filesData = collectFilesData(files, checkWebsiteLinks);
 	} catch (e) {
-		console.error(e.message);
+		console.error(e.stack || e.message);
 		process.exitCode = 1;
 		return;
 	}
@@ -193,6 +253,4 @@ function main() {
 	}
 }
 
-if (require.main === module) {
-	main();
-}
+main();

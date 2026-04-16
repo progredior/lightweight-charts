@@ -15,15 +15,16 @@ function generateData(step) {
 }
 
 function runTestCase(container) {
-	const chart = LightweightCharts.createChart(container, {
+	const chart = window.chart = LightweightCharts.createChart(container, {
 		timeScale: {
 			barSpacing: 100,
 		},
+		layout: { attributionLogo: false },
 	});
 
-	const lineSeries = chart.addLineSeries();
+	const lineSeries = chart.addSeries(LightweightCharts.LineSeries);
 	lineSeries.setData(generateData(1));
 
-	const histogramSeries = chart.addHistogramSeries();
+	const histogramSeries = chart.addSeries(LightweightCharts.HistogramSeries);
 	histogramSeries.setData(generateData(3));
 }

@@ -1,29 +1,47 @@
+import { lowerBound } from '../helpers/algorithms';
 import { ensureDefined } from '../helpers/assertions';
 
-import { TimePoint, TimePointIndex, TimeScalePoint } from './time-data';
+import { InternalHorzScaleItem } from './ihorz-scale-behavior';
+import { TickMarkWeightValue, TimePointIndex, TimeScalePoint } from './time-data';
 
+/**
+ * Tick mark for the horizontal scale.
+ */
 export interface TickMark {
+	/** Index */
 	index: TimePointIndex;
-	time: TimePoint;
-	weight: number;
+	/** Time / Coordinate */
+	time: InternalHorzScaleItem;
+	/** Weight of the tick mark */
+	weight: TickMarkWeightValue;
+	/** Original value for the `time` property */
+	originalTime: unknown;
 }
 
 interface MarksCache {
 	maxIndexesPerMark: number;
+	indicesWithDataId: number;
+	checkIndicesForData: boolean;
 	marks: readonly TickMark[];
 }
 
-export class TickMarks {
-	private _marksByWeight: Map<number, TickMark[]> = new Map();
+export class TickMarks<HorzScaleItem> {
+	private _marksByWeight: Map<TickMarkWeightValue, TickMark[]> = new Map();
 	private _cache: MarksCache | null = null;
+	private _uniformDistribution: boolean = false;
 
-	public setTimeScalePoints(newPoints: readonly TimeScalePoint[]): void {
+	public setUniformDistribution(val: boolean): void {
+		this._uniformDistribution = val;
 		this._cache = null;
-		this._marksByWeight.clear();
+	}
 
-		// TODO: it looks like this is quite fast even with thousands of points
-		// but there might be point of improvements by providing the only changed points
-		newPoints.forEach((point: TimeScalePoint, index: number) => {
+	public setTimeScalePoints(newPoints: readonly TimeScalePoint[], firstChangedPointIndex: number): void {
+		this._removeMarksSinceIndex(firstChangedPointIndex);
+
+		this._cache = null;
+
+		for (let index = firstChangedPointIndex; index < newPoints.length; ++index) {
+			const point = newPoints[index];
 			let marksForWeight = this._marksByWeight.get(point.timeWeight);
 			if (marksForWeight === undefined) {
 				marksForWeight = [];
@@ -34,15 +52,23 @@ export class TickMarks {
 				index: index as TimePointIndex,
 				time: point.time,
 				weight: point.timeWeight,
+				originalTime: point.originalTime,
 			});
-		});
+		}
 	}
 
-	public build(spacing: number, maxWidth: number): readonly TickMark[] {
+	public build(spacing: number, maxWidth: number, checkIndicesForData: boolean, indicesWithDataMap: Map<TimePointIndex, boolean>, indicesWithDataId: number): readonly TickMark[] {
 		const maxIndexesPerMark = Math.ceil(maxWidth / spacing);
-		if (this._cache === null || this._cache.maxIndexesPerMark !== maxIndexesPerMark) {
+		if (
+			this._cache === null ||
+			this._cache.maxIndexesPerMark !== maxIndexesPerMark ||
+			indicesWithDataId !== this._cache.indicesWithDataId ||
+			checkIndicesForData !== this._cache.checkIndicesForData
+		) {
 			this._cache = {
-				marks: this._buildMarksImpl(maxIndexesPerMark),
+				indicesWithDataId,
+				checkIndicesForData,
+				marks: this._buildMarksImpl(maxIndexesPerMark, checkIndicesForData, indicesWithDataMap),
 				maxIndexesPerMark,
 			};
 		}
@@ -50,8 +76,34 @@ export class TickMarks {
 		return this._cache.marks;
 	}
 
-	private _buildMarksImpl(maxIndexesPerMark: number): readonly TickMark[] {
+	private _removeMarksSinceIndex(sinceIndex: number): void {
+		if (sinceIndex === 0) {
+			this._marksByWeight.clear();
+			return;
+		}
+
+		const weightsToClear: TickMarkWeightValue[] = [];
+
+		this._marksByWeight.forEach((marks: TickMark[], timeWeight: TickMarkWeightValue) => {
+			if (sinceIndex <= marks[0].index) {
+				weightsToClear.push(timeWeight);
+			} else {
+				marks.splice(
+					lowerBound(marks, sinceIndex, (tm: TickMark) => tm.index < sinceIndex),
+					Infinity
+				);
+			}
+		});
+
+		for (const weight of weightsToClear) {
+			this._marksByWeight.delete(weight);
+		}
+	}
+
+	private _buildMarksImpl(maxIndexesPerMark: number, checkIndicesForData: boolean, indicesWithDataMap: Map<TimePointIndex, boolean>): readonly TickMark[] {
 		let marks: TickMark[] = [];
+
+		const canBeIncluded = (mark: TickMark): boolean => !checkIndicesForData || indicesWithDataMap.has(mark.index);
 
 		for (const weight of Array.from(this._marksByWeight.keys()).sort((a: number, b: number) => b - a)) {
 			if (!this._marksByWeight.get(weight)) {
@@ -78,7 +130,7 @@ export class TickMarks {
 				while (prevMarksPointer < prevMarksLength) {
 					const lastMark = prevMarks[prevMarksPointer];
 					const lastIndex = lastMark.index;
-					if (lastIndex < currentIndex) {
+					if (lastIndex < currentIndex && canBeIncluded(lastMark)) {
 						prevMarksPointer++;
 						marks.push(lastMark);
 						leftIndex = lastIndex;
@@ -89,16 +141,26 @@ export class TickMarks {
 					}
 				}
 
-				if (rightIndex - currentIndex >= maxIndexesPerMark && currentIndex - leftIndex >= maxIndexesPerMark) {
+				if (
+					rightIndex - currentIndex >= maxIndexesPerMark &&
+					currentIndex - leftIndex >= maxIndexesPerMark &&
+					canBeIncluded(mark)
+				) {
 					// TickMark fits. Place it into new array
 					marks.push(mark);
 					leftIndex = currentIndex;
+				} else {
+					if (this._uniformDistribution) {
+						return prevMarks;
+					}
 				}
 			}
 
 			// Place all unused tickMarks into new array;
 			for (; prevMarksPointer < prevMarksLength; prevMarksPointer++) {
-				marks.push(prevMarks[prevMarksPointer]);
+				if (canBeIncluded(prevMarks[prevMarksPointer])) {
+					marks.push(prevMarks[prevMarksPointer]);
+				}
 			}
 		}
 

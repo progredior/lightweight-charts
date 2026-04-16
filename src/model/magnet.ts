@@ -3,10 +3,22 @@ import { ensure } from '../helpers/assertions';
 import { Coordinate } from './coordinate';
 import { CrosshairMode, CrosshairOptions } from './crosshair';
 import { IPriceDataSource } from './iprice-data-source';
+import { ISeries } from './iseries';
 import { Pane } from './pane';
 import { PlotRowValueIndex } from './plot-data';
 import { Series } from './series';
+import { SeriesType } from './series-options';
 import { TimePointIndex } from './time-data';
+
+const magnetPlotRowKeys: readonly PlotRowValueIndex[] = [
+	PlotRowValueIndex.Close,
+] as const;
+const magnetOHLCPlotRowKeys: readonly PlotRowValueIndex[] = [
+	PlotRowValueIndex.Open,
+	PlotRowValueIndex.High,
+	PlotRowValueIndex.Low,
+	PlotRowValueIndex.Close,
+] as const;
 
 export class Magnet {
 	private readonly _options: CrosshairOptions;
@@ -31,12 +43,12 @@ export class Magnet {
 		const y = defaultPriceScale.priceToCoordinate(price, firstValue);
 
 		// get all serieses from the pane
-		const serieses: readonly Series[] = pane.dataSources().filter(
-			((ds: IPriceDataSource) => (ds instanceof Series)) as (ds: IPriceDataSource) => ds is Series);
+		const serieses: readonly ISeries<SeriesType>[] = pane.dataSources().filter(
+			((ds: IPriceDataSource) => (ds instanceof Series)) as (ds: IPriceDataSource) => ds is Series<SeriesType>);
 
 		const candidates = serieses.reduce(
-			(acc: Coordinate[], series: Series) => {
-				if (pane.isOverlay(series)) {
+			(acc: Coordinate[], series: ISeries<SeriesType>) => {
+				if (pane.isOverlay(series) || !series.visible()) {
 					return acc;
 				}
 				const ps = series.priceScale();
@@ -52,7 +64,12 @@ export class Magnet {
 
 				// convert bar to pixels
 				const firstPrice = ensure(series.firstValue());
-				return acc.concat([ps.priceToCoordinate(bar.value[PlotRowValueIndex.Close], firstPrice.value)]);
+				const plotRowKeys = this._options.mode === CrosshairMode.MagnetOHLC
+					? magnetOHLCPlotRowKeys
+					: magnetPlotRowKeys;
+				return acc.concat(
+					plotRowKeys.map((key: PlotRowValueIndex) => ps.priceToCoordinate(bar.value[key], firstPrice.value))
+				);
 			},
 			[] as Coordinate[]);
 

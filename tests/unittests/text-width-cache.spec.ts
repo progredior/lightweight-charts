@@ -1,15 +1,22 @@
+/* eslint-disable @typescript-eslint/no-floating-promises */
 import { expect } from 'chai';
-import { describe, it } from 'mocha';
+import { describe, it } from 'node:test';
 
 import { CanvasCtxLike, TextWidthCache } from '../../src/model/text-width-cache';
 
 class FakeCtx implements CanvasCtxLike {
 	public readonly invocations: string[] = [];
 
+	public textBaseline: CanvasTextBaseline = 'alphabetic';
+
 	public measureText(text: string): TextMetrics {
 		this.invocations.push(text);
 		return { width: this._impl(text) } as unknown as TextMetrics;
 	}
+
+	public save(): void {}
+
+	public restore(): void {}
 
 	protected _impl(text: string): number {
 		let fakeWidth = 0;
@@ -63,7 +70,7 @@ describe('TextWidthCache', () => {
 
 	it('should not cache zero width of nonempty string', () => {
 		class ZeroReturningFakeCtx extends FakeCtx {
-			protected _impl(): number {
+			protected override _impl(): number {
 				return 0;
 			}
 		}

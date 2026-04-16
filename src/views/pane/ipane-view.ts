@@ -1,8 +1,8 @@
-import { Coordinate } from '../../model/coordinate';
+import { InternalHitTestCandidate } from '../../model/internal-hit-test';
+import { Pane } from '../../model/pane';
 import { IPaneRenderer } from '../../renderers/ipane-renderer';
 
 export interface IPaneView {
-	renderer(height: number, width: number, addAnchors?: boolean): IPaneRenderer | null;
-	clickHandler?(x: Coordinate, y: Coordinate): void;
-	moveHandler?(x: Coordinate, y: Coordinate): void;
+	renderer(pane: Pane, addAnchors?: boolean): IPaneRenderer | null;
+	hitTest?(x: number, y: number, pane?: Pane): InternalHitTestCandidate | null;
 }

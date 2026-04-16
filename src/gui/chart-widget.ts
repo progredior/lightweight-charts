@@ -1,100 +1,130 @@
+import { Size, size } from 'fancy-canvas';
+
 import { ensureDefined, ensureNotNull } from '../helpers/assertions';
-import { drawScaled } from '../helpers/canvas-helpers';
+import { isChromiumBased, isWindows } from '../helpers/browsers';
 import { Delegate } from '../helpers/delegate';
 import { IDestroyable } from '../helpers/idestroyable';
 import { ISubscription } from '../helpers/isubscription';
+import { warn } from '../helpers/logger';
 import { DeepPartial } from '../helpers/strict-type-checks';
 
-import { BarPrice, BarPrices } from '../model/bar';
-import { ChartModel, ChartOptionsInternal } from '../model/chart-model';
+import { ChartModel, ChartOptionsInternal, ChartOptionsInternalBase, IChartModelBase } from '../model/chart-model';
 import { Coordinate } from '../model/coordinate';
-import { InvalidateMask, InvalidationLevel } from '../model/invalidate-mask';
+import { DefaultPriceScaleId } from '../model/default-price-scale';
+import { IHorzScaleBehavior } from '../model/ihorz-scale-behavior';
+import {
+	InvalidateMask,
+	InvalidationLevel,
+	TimeScaleInvalidation,
+	TimeScaleInvalidationType,
+} from '../model/invalidate-mask';
 import { Point } from '../model/point';
-import { PriceAxisPosition } from '../model/price-scale';
 import { Series } from '../model/series';
-import { TimePoint, TimePointIndex } from '../model/time-data';
+import { SeriesPlotRow } from '../model/series-data';
+import { SeriesType } from '../model/series-options';
+import { TimePointIndex } from '../model/time-data';
+import { TouchMouseEventData } from '../model/touch-mouse-event-data';
 
-import { createPreconfiguredCanvas, getCanvasDevicePixelRatio, getContext2D, Size } from './canvas-utils';
-// import { PaneSeparator, SEPARATOR_HEIGHT } from './pane-separator';
+import { buildHoveredEventInfo, HoveredInfoImpl } from './hovered-event-info';
+import { suggestChartSize, suggestPriceScaleWidth, suggestTimeScaleHeight } from './internal-layout-sizes-hints';
+import { PaneSeparator, SeparatorConstants } from './pane-separator';
 import { PaneWidget } from './pane-widget';
 import { TimeAxisWidget } from './time-axis-widget';
 
 export interface MouseEventParamsImpl {
-	time?: TimePoint;
+	originalTime?: unknown;
+	index?: TimePointIndex;
 	point?: Point;
-	seriesPrices: Map<Series, BarPrice | BarPrices>;
-	hoveredSeries?: Series;
+	seriesData: Map<Series<SeriesType>, SeriesPlotRow<SeriesType>>;
+	paneIndex?: number;
+	hoveredSeries?: Series<SeriesType>;
 	hoveredObject?: string;
+	hoveredInfo?: HoveredInfoImpl;
+	touchMouseEventData?: TouchMouseEventData;
 }
 
 export type MouseEventParamsImplSupplier = () => MouseEventParamsImpl;
 
-export class ChartWidget implements IDestroyable {
-	private readonly _options: ChartOptionsInternal;
+const windowsChrome = isChromiumBased() && isWindows();
+
+export interface IChartWidgetBase {
+	getPriceAxisWidth(position: DefaultPriceScaleId): number;
+	model(): IChartModelBase;
+	paneWidgets(): PaneWidget[];
+	options(): ChartOptionsInternalBase;
+	setCursorStyle(style: string | null): void;
+}
+
+export class ChartWidget<HorzScaleItem> implements IDestroyable, IChartWidgetBase {
+	private readonly _options: ChartOptionsInternal<HorzScaleItem>;
 	private _paneWidgets: PaneWidget[] = [];
-	// private _paneSeparators: PaneSeparator[] = [];
-	private readonly _model: ChartModel;
+	private _paneSeparators: PaneSeparator[] = [];
+	private readonly _model: ChartModel<HorzScaleItem>;
 	private _drawRafId: number = 0;
 	private _height: number = 0;
 	private _width: number = 0;
 	private _leftPriceAxisWidth: number = 0;
 	private _rightPriceAxisWidth: number = 0;
-	private _element: HTMLElement;
+	private _element: HTMLDivElement;
 	private readonly _tableElement: HTMLElement;
-	private _timeAxisWidget: TimeAxisWidget;
+	private _timeAxisWidget: TimeAxisWidget<HorzScaleItem>;
 	private _invalidateMask: InvalidateMask | null = null;
 	private _drawPlanned: boolean = false;
 	private _clicked: Delegate<MouseEventParamsImplSupplier> = new Delegate();
+	private _dblClicked: Delegate<MouseEventParamsImplSupplier> = new Delegate();
 	private _crosshairMoved: Delegate<MouseEventParamsImplSupplier> = new Delegate();
 	private _onWheelBound: (event: WheelEvent) => void;
+	private _observer: ResizeObserver | null = null;
 
-	public constructor(container: HTMLElement, options: ChartOptionsInternal) {
+	private _container: HTMLElement;
+	private _cursorStyleOverride: string | null = null;
+
+	private readonly _horzScaleBehavior: IHorzScaleBehavior<HorzScaleItem>;
+
+	public constructor(container: HTMLElement, options: ChartOptionsInternal<HorzScaleItem>, horzScaleBehavior: IHorzScaleBehavior<HorzScaleItem>) {
+		this._container = container;
 		this._options = options;
+		this._horzScaleBehavior = horzScaleBehavior;
 
 		this._element = document.createElement('div');
 		this._element.classList.add('tv-lightweight-charts');
 		this._element.style.overflow = 'hidden';
+		this._element.style.direction = 'ltr';
 		this._element.style.width = '100%';
 		this._element.style.height = '100%';
+		disableSelection(this._element);
 
 		this._tableElement = document.createElement('table');
 		this._tableElement.setAttribute('cellspacing', '0');
 		this._element.appendChild(this._tableElement);
 
 		this._onWheelBound = this._onMousewheel.bind(this);
-		this._element.addEventListener('wheel', this._onWheelBound, { passive: false });
-
+		if (shouldSubscribeMouseWheel(this._options)) {
+			this._setMouseWheelEventListener(true);
+		}
 		this._model = new ChartModel(
 			this._invalidateHandler.bind(this),
-			this._options
+			this._options,
+			horzScaleBehavior
 		);
 		this.model().crosshairMoved().subscribe(this._onPaneWidgetCrosshairMoved.bind(this), this);
 
-		this._timeAxisWidget = new TimeAxisWidget(this);
+		this._timeAxisWidget = new TimeAxisWidget(this, this._horzScaleBehavior);
 		this._tableElement.appendChild(this._timeAxisWidget.getElement());
 
+		const usedObserver = options.autoSize && this._installObserver();
+
+		// observer could not fire event immediately for some cases
+		// so we have to set initial size manually
 		let width = this._options.width;
 		let height = this._options.height;
-
-		if (width === 0 || height === 0) {
+		// ignore width/height options if observer has actually been used
+		// however respect options if installing resize observer failed
+		if (usedObserver || width === 0 || height === 0) {
 			const containerRect = container.getBoundingClientRect();
-			// TODO: Fix it better
-			// on Hi-DPI CSS size * Device Pixel Ratio should be integer to avoid smoothing
-			// For chart widget we decreases because we must be inside container.
-			// For time axis this is not important, since it just affects space for pane widgets
-			if (width === 0) {
-				width = Math.floor(containerRect.width);
-				width -= width % 2;
-			}
-
-			if (height === 0) {
-				height = Math.floor(containerRect.height);
-				height -= height % 2;
-			}
+			width = width || containerRect.width;
+			height = height || containerRect.height;
 		}
-
-		width = Math.max(70, width);
-		height = Math.max(50, height);
 
 		// BEWARE: resize must be called BEFORE _syncGuiWithModel (in constructor only)
 		// or after but with adjustSize to properly update time scale
@@ -108,11 +138,11 @@ export class ChartWidget implements IDestroyable {
 		this._model.priceScalesOptionsChanged().subscribe(this._model.fullUpdate.bind(this._model), this);
 	}
 
-	public model(): ChartModel {
+	public model(): ChartModel<HorzScaleItem> {
 		return this._model;
 	}
 
-	public options(): Readonly<ChartOptionsInternal> {
+	public options(): Readonly<ChartOptionsInternal<HorzScaleItem>> {
 		return this._options;
 	}
 
@@ -120,8 +150,12 @@ export class ChartWidget implements IDestroyable {
 		return this._paneWidgets;
 	}
 
+	public timeAxisWidget(): TimeAxisWidget<HorzScaleItem> {
+		return this._timeAxisWidget;
+	}
+
 	public destroy(): void {
-		this._element.removeEventListener('wheel', this._onWheelBound);
+		this._setMouseWheelEventListener(false);
 		if (this._drawRafId !== 0) {
 			window.cancelAnimationFrame(this._drawRafId);
 		}
@@ -134,14 +168,15 @@ export class ChartWidget implements IDestroyable {
 		for (const paneWidget of this._paneWidgets) {
 			this._tableElement.removeChild(paneWidget.getElement());
 			paneWidget.clicked().unsubscribeAll(this);
+			paneWidget.dblClicked().unsubscribeAll(this);
 			paneWidget.destroy();
 		}
 		this._paneWidgets = [];
 
-		// for (const paneSeparator of this._paneSeparators) {
-		// 	this._destroySeparator(paneSeparator);
-		// }
-		// this._paneSeparators = [];
+		for (const paneSeparator of this._paneSeparators) {
+			this._destroySeparator(paneSeparator);
+		}
+		this._paneSeparators = [];
 
 		ensureNotNull(this._timeAxisWidget).destroy();
 
@@ -151,8 +186,9 @@ export class ChartWidget implements IDestroyable {
 
 		this._crosshairMoved.destroy();
 		this._clicked.destroy();
+		this._dblClicked.destroy();
 
-		delete this._element;
+		this._uninstallObserver();
 	}
 
 	public resize(width: number, height: number, forceRepaint: boolean = false): void {
@@ -160,20 +196,40 @@ export class ChartWidget implements IDestroyable {
 			return;
 		}
 
-		this._height = height;
-		this._width = width;
+		const sizeHint = suggestChartSize(size({ width, height }));
 
-		const heightStr = height + 'px';
-		const widthStr = width + 'px';
+		this._height = sizeHint.height;
+		this._width = sizeHint.width;
 
-		ensureNotNull(this._element).style.height = heightStr;
-		ensureNotNull(this._element).style.width = widthStr;
+		const heightStr = this._height + 'px';
+		const widthStr = this._width + 'px';
+
+		// When autoSize is enabled, keep outer element at 100%/100% to avoid jitter
+		// from pixel rounding differences between container and chart size
+		if (!this.autoSizeActive()) {
+			ensureNotNull(this._element).style.height = heightStr;
+			ensureNotNull(this._element).style.width = widthStr;
+		}
 
 		this._tableElement.style.height = heightStr;
 		this._tableElement.style.width = widthStr;
 
 		if (forceRepaint) {
-			this._drawImpl(new InvalidateMask(InvalidationLevel.Full));
+			// Cancel any pending animation frame since we're doing a synchronous paint
+			if (this._drawRafId !== 0) {
+				window.cancelAnimationFrame(this._drawRafId);
+				this._drawRafId = 0;
+			}
+			this._drawPlanned = false;
+
+			// Merge any pending invalidations and clear them
+			const mask = InvalidateMask.full();
+			if (this._invalidateMask !== null) {
+				mask.merge(this._invalidateMask);
+				this._invalidateMask = null;
+			}
+
+			this._drawImpl(mask, performance.now());
 		} else {
 			this._model.fullUpdate();
 		}
@@ -181,126 +237,74 @@ export class ChartWidget implements IDestroyable {
 
 	public paint(invalidateMask?: InvalidateMask): void {
 		if (invalidateMask === undefined) {
-			invalidateMask = new InvalidateMask(InvalidationLevel.Full);
+			invalidateMask = InvalidateMask.full();
 		}
 
 		for (let i = 0; i < this._paneWidgets.length; i++) {
 			this._paneWidgets[i].paint(invalidateMask.invalidateForPane(i).level);
 		}
 
-		this._timeAxisWidget.paint(invalidateMask.fullInvalidation());
+		if (this._options.timeScale.visible) {
+			this._timeAxisWidget.paint(invalidateMask.fullInvalidation());
+		}
 	}
 
-	public applyOptions(options: DeepPartial<ChartOptionsInternal>): void {
+	public applyOptions(options: DeepPartial<ChartOptionsInternal<HorzScaleItem>>): void {
+		const currentlyHasMouseWheelListener = shouldSubscribeMouseWheel(this._options);
+
+		// we don't need to merge options here because it's done in chart model
+		// and since both model and widget share the same object it will be done automatically for widget as well
+		// not ideal solution for sure, but it work's for now ¯\_(ツ)_/¯
 		this._model.applyOptions(options);
+
+		const shouldHaveMouseWheelListener = shouldSubscribeMouseWheel(this._options);
+		if (shouldHaveMouseWheelListener !== currentlyHasMouseWheelListener) {
+			this._setMouseWheelEventListener(shouldHaveMouseWheelListener);
+		}
+
+		if (options['layout']?.panes) {
+			this._applyPanesOptions();
+		}
 		this._updateTimeAxisVisibility();
 
-		const width = options.width || this._width;
-		const height = options.height || this._height;
-
-		this.resize(width, height);
+		this._applyAutoSizeOptions(options);
 	}
 
 	public clicked(): ISubscription<MouseEventParamsImplSupplier> {
 		return this._clicked;
 	}
 
+	public dblClicked(): ISubscription<MouseEventParamsImplSupplier> {
+		return this._dblClicked;
+	}
+
 	public crosshairMoved(): ISubscription<MouseEventParamsImplSupplier> {
 		return this._crosshairMoved;
 	}
 
-	public takeScreenshot(): HTMLCanvasElement {
+	public takeScreenshot(addTopLayer: boolean = false): HTMLCanvasElement {
 		if (this._invalidateMask !== null) {
-			this._drawImpl(this._invalidateMask);
+			this._drawImpl(this._invalidateMask, performance.now());
 			this._invalidateMask = null;
 		}
-		// calculate target size
-		const firstPane = this._paneWidgets[0];
-		const targetCanvas = createPreconfiguredCanvas(document, new Size(this._width, this._height));
-		const ctx = getContext2D(targetCanvas);
-		const pixelRatio = getCanvasDevicePixelRatio(targetCanvas);
-		drawScaled(ctx, pixelRatio, () => {
-			let targetX = 0;
-			let targetY = 0;
 
-			const drawPriceAxises = (position: PriceAxisPosition) => {
-				for (let paneIndex = 0; paneIndex < this._paneWidgets.length; paneIndex++) {
-					const paneWidget = this._paneWidgets[paneIndex];
-					const paneWidgetHeight = paneWidget.getSize().h;
-					const priceAxisWidget = ensureNotNull(position === 'left' ? paneWidget.leftPriceAxisWidget() : paneWidget.rightPriceAxisWidget());
-					const image = priceAxisWidget.getImage();
-					ctx.drawImage(image, targetX, targetY, priceAxisWidget.getWidth(), paneWidgetHeight);
-					targetY += paneWidgetHeight;
-					// if (paneIndex < this._paneWidgets.length - 1) {
-					// 	const separator = this._paneSeparators[paneIndex];
-					// 	const separatorSize = separator.getSize();
-					// 	const separatorImage = separator.getImage();
-					// 	ctx.drawImage(separatorImage, targetX, targetY, separatorSize.w, separatorSize.h);
-					// 	targetY += separatorSize.h;
-					// }
-				}
-			};
-			// draw left price scale if exists
-			if (this._isLeftAxisVisible()) {
-				drawPriceAxises('left');
-				targetX = ensureNotNull(firstPane.leftPriceAxisWidget()).getWidth();
-			}
-			targetY = 0;
-			for (let paneIndex = 0; paneIndex < this._paneWidgets.length; paneIndex++) {
-				const paneWidget = this._paneWidgets[paneIndex];
-				const paneWidgetSize = paneWidget.getSize();
-				const image = paneWidget.getImage();
-				ctx.drawImage(image, targetX, targetY, paneWidgetSize.w, paneWidgetSize.h);
-				targetY += paneWidgetSize.h;
-				// if (paneIndex < this._paneWidgets.length - 1) {
-				// 	const separator = this._paneSeparators[paneIndex];
-				// 	const separatorSize = separator.getSize();
-				// 	const separatorImage = separator.getImage();
-				// 	ctx.drawImage(separatorImage, targetX, targetY, separatorSize.w, separatorSize.h);
-				// 	targetY += separatorSize.h;
-				// }
-			}
-			targetX += firstPane.getSize().w;
-			if (this._isRightAxisVisible()) {
-				targetY = 0;
-				drawPriceAxises('right');
-			}
-			const drawStub = (position: PriceAxisPosition) => {
-				const stub = ensureNotNull(position === 'left' ? this._timeAxisWidget.leftStub() : this._timeAxisWidget.rightStub());
-				const size = stub.getSize();
-				const image = stub.getImage();
-				ctx.drawImage(image, targetX, targetY, size.w, size.h);
-			};
-			// draw time scale
-			if (this._options.timeScale.visible) {
-				targetX = 0;
-				if (this._isLeftAxisVisible()) {
-					drawStub('left');
-					targetX = ensureNotNull(firstPane.leftPriceAxisWidget()).getWidth();
-				}
-				const size = this._timeAxisWidget.getSize();
-				const image = this._timeAxisWidget.getImage();
-				ctx.drawImage(image, targetX, targetY, size.w, size.h);
-				if (this._isRightAxisVisible()) {
-					targetX = firstPane.getSize().w;
-					drawStub('right');
-					ctx.restore();
-				}
-			}
-		});
-		return targetCanvas;
+		const screeshotBitmapSize = this._traverseLayout(null);
+		const screenshotCanvas = document.createElement('canvas');
+		screenshotCanvas.width = screeshotBitmapSize.width;
+		screenshotCanvas.height = screeshotBitmapSize.height;
+
+		const ctx = ensureNotNull(screenshotCanvas.getContext('2d'));
+		this._traverseLayout(ctx, addTopLayer);
+
+		return screenshotCanvas;
 	}
 
-	public getPriceAxisWidth(position: PriceAxisPosition): number {
-		if (position === 'none') {
+	public getPriceAxisWidth(position: DefaultPriceScaleId): number {
+		if (position === DefaultPriceScaleId.Left && !this._isLeftAxisVisible()) {
 			return 0;
 		}
 
-		if (position === 'left' && !this._isLeftAxisVisible()) {
-			return 0;
-		}
-
-		if (position === 'right' && !this._isRightAxisVisible()) {
+		if (position === DefaultPriceScaleId.Right && !this._isRightAxisVisible()) {
 			return 0;
 		}
 
@@ -311,10 +315,161 @@ export class ChartWidget implements IDestroyable {
 		// we don't need to worry about exactly pane widget here
 		// because all pane widgets have the same width of price axis widget
 		// see _adjustSizeImpl
-		const priceAxisWidget = position === 'left'
+		const priceAxisWidget = position === DefaultPriceScaleId.Left
 			? this._paneWidgets[0].leftPriceAxisWidget()
 			: this._paneWidgets[0].rightPriceAxisWidget();
 		return ensureNotNull(priceAxisWidget).getWidth();
+	}
+
+	public autoSizeActive(): boolean {
+		return this._options.autoSize && this._observer !== null;
+	}
+
+	public element(): HTMLDivElement {
+		return this._element;
+	}
+
+	public setCursorStyle(style: string | null): void {
+		this._cursorStyleOverride = style;
+		if (this._cursorStyleOverride) {
+			this.element().style.setProperty('cursor', style);
+		} else {
+			this.element().style.removeProperty('cursor');
+		}
+	}
+
+	public getCursorOverrideStyle(): string | null {
+		return this._cursorStyleOverride;
+	}
+
+	public paneSize(paneIndex: number): Size {
+		return ensureDefined(this._paneWidgets[paneIndex]).getSize();
+	}
+
+	private _applyPanesOptions(): void {
+		this._paneSeparators.forEach((separator: PaneSeparator) => {
+			separator.update();
+		});
+	}
+
+	// eslint-disable-next-line complexity
+	private _applyAutoSizeOptions(options: DeepPartial<ChartOptionsInternal<HorzScaleItem>>): void {
+		if (options.autoSize === undefined && this._observer && (options.width !== undefined || options.height !== undefined)) {
+			warn(`You should turn autoSize off explicitly before specifying sizes; try adding options.autoSize: false to new options`);
+			return;
+		}
+		if (options.autoSize && !this._observer) {
+			// installing observer will override resize if successful
+			this._installObserver();
+		}
+
+		if (options.autoSize === false && this._observer !== null) {
+			this._uninstallObserver();
+		}
+
+		if (!options.autoSize && (options.width !== undefined || options.height !== undefined)) {
+			this.resize(options.width || this._width, options.height || this._height);
+		}
+	}
+
+	/**
+	 * Traverses the widget's layout (pane and axis child widgets),
+	 * draws the screenshot (if rendering context is passed) and returns the screenshot bitmap size
+	 *
+	 * @param ctx - if passed, used to draw the screenshot of widget
+	 * @param addTopLayer - if true, the top layer with crosshair and primitives will be drawn
+	 * @returns screenshot bitmap size
+	 */
+	private _traverseLayout(ctx: CanvasRenderingContext2D | null, addTopLayer?: boolean): Size {
+		let totalWidth = 0;
+		let totalHeight = 0;
+
+		const firstPane = this._paneWidgets[0];
+
+		const drawPriceAxises = (position: 'left' | 'right', targetX: number) => {
+			let targetY = 0;
+			for (let paneIndex = 0; paneIndex < this._paneWidgets.length; paneIndex++) {
+				const paneWidget = this._paneWidgets[paneIndex];
+				const priceAxisWidget = ensureNotNull(position === 'left' ? paneWidget.leftPriceAxisWidget() : paneWidget.rightPriceAxisWidget());
+				const bitmapSize = priceAxisWidget.getBitmapSize();
+				if (ctx !== null) {
+					priceAxisWidget.drawBitmap(ctx, targetX, targetY, addTopLayer);
+				}
+				targetY += bitmapSize.height;
+				if (paneIndex < this._paneWidgets.length - 1) {
+					const separator = this._paneSeparators[paneIndex];
+					const separatorBitmapSize = separator.getBitmapSize();
+					if (ctx !== null) {
+						separator.drawBitmap(ctx, targetX, targetY);
+					}
+					targetY += separatorBitmapSize.height;
+				}
+			}
+		};
+
+		// draw left price scale if exists
+		if (this._isLeftAxisVisible()) {
+			drawPriceAxises('left', 0);
+			const leftAxisBitmapWidth = ensureNotNull(firstPane.leftPriceAxisWidget()).getBitmapSize().width;
+			totalWidth += leftAxisBitmapWidth;
+		}
+		for (let paneIndex = 0; paneIndex < this._paneWidgets.length; paneIndex++) {
+			const paneWidget = this._paneWidgets[paneIndex];
+			const bitmapSize = paneWidget.getBitmapSize();
+			if (ctx !== null) {
+				paneWidget.drawBitmap(ctx, totalWidth, totalHeight, addTopLayer);
+			}
+			totalHeight += bitmapSize.height;
+			if (paneIndex < this._paneWidgets.length - 1) {
+				const separator = this._paneSeparators[paneIndex];
+				const separatorBitmapSize = separator.getBitmapSize();
+				if (ctx !== null) {
+					separator.drawBitmap(ctx, totalWidth, totalHeight);
+				}
+				totalHeight += separatorBitmapSize.height;
+			}
+		}
+		const firstPaneBitmapWidth = firstPane.getBitmapSize().width;
+		totalWidth += firstPaneBitmapWidth;
+
+		// draw right price scale if exists
+		if (this._isRightAxisVisible()) {
+			drawPriceAxises('right', totalWidth);
+			const rightAxisBitmapWidth = ensureNotNull(firstPane.rightPriceAxisWidget()).getBitmapSize().width;
+			totalWidth += rightAxisBitmapWidth;
+		}
+
+		const drawStub = (position: 'left' | 'right', targetX: number, targetY: number) => {
+			const stub = ensureNotNull(position === 'left' ? this._timeAxisWidget.leftStub() : this._timeAxisWidget.rightStub());
+			stub.drawBitmap(ensureNotNull(ctx), targetX, targetY);
+		};
+
+		// draw time scale and stubs
+		if (this._options.timeScale.visible) {
+			const timeAxisBitmapSize = this._timeAxisWidget.getBitmapSize();
+
+			if (ctx !== null) {
+				let targetX = 0;
+				if (this._isLeftAxisVisible()) {
+					drawStub('left', targetX, totalHeight);
+					targetX = ensureNotNull(firstPane.leftPriceAxisWidget()).getBitmapSize().width;
+				}
+
+				this._timeAxisWidget.drawBitmap(ctx, targetX, totalHeight, addTopLayer);
+				targetX += timeAxisBitmapSize.width;
+
+				if (this._isRightAxisVisible()) {
+					drawStub('right', targetX, totalHeight);
+				}
+			}
+
+			totalHeight += timeAxisBitmapSize.height;
+		}
+
+		return size({
+			width: totalWidth,
+			height: totalHeight,
+		});
 	}
 
 	// eslint-disable-next-line complexity
@@ -325,34 +480,45 @@ export class ChartWidget implements IDestroyable {
 
 		for (const paneWidget of this._paneWidgets) {
 			if (this._isLeftAxisVisible()) {
-				leftPriceAxisWidth = Math.max(leftPriceAxisWidth, ensureNotNull(paneWidget.leftPriceAxisWidget()).optimalWidth());
+				leftPriceAxisWidth = Math.max(
+					leftPriceAxisWidth,
+					ensureNotNull(paneWidget.leftPriceAxisWidget()).optimalWidth(),
+					this._options.leftPriceScale.minimumWidth
+				);
 			}
 			if (this._isRightAxisVisible()) {
-				rightPriceAxisWidth = Math.max(rightPriceAxisWidth, ensureNotNull(paneWidget.rightPriceAxisWidget()).optimalWidth());
+				rightPriceAxisWidth = Math.max(
+					rightPriceAxisWidth,
+					ensureNotNull(paneWidget.rightPriceAxisWidget()).optimalWidth(),
+					this._options.rightPriceScale.minimumWidth
+				);
 			}
-
 			totalStretch += paneWidget.stretchFactor();
 		}
+
+		leftPriceAxisWidth = suggestPriceScaleWidth(leftPriceAxisWidth);
+		rightPriceAxisWidth = suggestPriceScaleWidth(rightPriceAxisWidth);
 
 		const width = this._width;
 		const height = this._height;
 
 		const paneWidth = Math.max(width - leftPriceAxisWidth - rightPriceAxisWidth, 0);
 
-		// const separatorCount = this._paneSeparators.length;
-		// const separatorHeight = SEPARATOR_HEIGHT;
-		const separatorsHeight = 0; // separatorHeight * separatorCount;
-		let timeAxisHeight = this._options.timeScale.visible ? this._timeAxisWidget.optimalHeight() : 0;
-		// TODO: Fix it better
-		// on Hi-DPI CSS size * Device Pixel Ratio should be integer to avoid smoothing
-		if (timeAxisHeight % 2) {
-			timeAxisHeight += 1;
-		}
+		const separatorCount = this._paneSeparators.length;
+		const separatorHeight = SeparatorConstants.SeparatorHeight;
+		const separatorsHeight = separatorHeight * separatorCount;
+		const timeAxisVisible = this._options.timeScale.visible;
+		let timeAxisHeight = timeAxisVisible ? Math.max(this._timeAxisWidget.optimalHeight(), this._options.timeScale.minimumHeight) : 0;
+		timeAxisHeight = suggestTimeScaleHeight(timeAxisHeight);
+
 		const otherWidgetHeight = separatorsHeight + timeAxisHeight;
 		const totalPaneHeight = height < otherWidgetHeight ? 0 : height - otherWidgetHeight;
 		const stretchPixels = totalPaneHeight / totalStretch;
 
 		let accumulatedHeight = 0;
+
+		const pixelRatio = window.devicePixelRatio || 1;
+
 		for (let paneIndex = 0; paneIndex < this._paneWidgets.length; ++paneIndex) {
 			const paneWidget = this._paneWidgets[paneIndex];
 			paneWidget.setState(this._model.panes()[paneIndex]);
@@ -361,16 +527,16 @@ export class ChartWidget implements IDestroyable {
 			let calculatePaneHeight = 0;
 
 			if (paneIndex === this._paneWidgets.length - 1) {
-				calculatePaneHeight = totalPaneHeight - accumulatedHeight;
+				calculatePaneHeight = Math.ceil((totalPaneHeight - accumulatedHeight) * pixelRatio) / pixelRatio;
 			} else {
-				calculatePaneHeight = Math.round(paneWidget.stretchFactor() * stretchPixels);
+				calculatePaneHeight = Math.round(paneWidget.stretchFactor() * stretchPixels * pixelRatio) / pixelRatio;
 			}
 
 			paneHeight = Math.max(calculatePaneHeight, 2);
 
 			accumulatedHeight += paneHeight;
 
-			paneWidget.setSize(new Size(paneWidth, paneHeight));
+			paneWidget.setSize(size({ width: paneWidth, height: paneHeight }));
 			if (this._isLeftAxisVisible()) {
 				paneWidget.setPriceAxisSize(leftPriceAxisWidth, 'left');
 			}
@@ -384,9 +550,9 @@ export class ChartWidget implements IDestroyable {
 		}
 
 		this._timeAxisWidget.setSizes(
-			new Size(paneWidth, timeAxisHeight),
-			leftPriceAxisWidth,
-			rightPriceAxisWidth
+			size({ width: timeAxisVisible ? paneWidth : 0, height: timeAxisHeight }),
+			timeAxisVisible ? leftPriceAxisWidth : 0,
+			timeAxisVisible ? rightPriceAxisWidth : 0
 		);
 
 		this._model.setWidth(paneWidth);
@@ -398,45 +564,63 @@ export class ChartWidget implements IDestroyable {
 		}
 	}
 
-	private _onMousewheel(event: WheelEvent): void {
-		let deltaX = event.deltaX / 100;
-		let deltaY = -(event.deltaY / 100);
-
-		if ((deltaX === 0 || !this._options.handleScroll.mouseWheel) &&
-			(deltaY === 0 || !this._options.handleScale.mouseWheel)) {
+	private _setMouseWheelEventListener(add: boolean): void {
+		if (add) {
+			this._element.addEventListener('wheel', this._onWheelBound, { passive: false });
 			return;
 		}
+		this._element.removeEventListener('wheel', this._onWheelBound);
+	}
+
+	private _determineWheelSpeedAdjustment(event: WheelEvent): number {
+		switch (event.deltaMode) {
+			case event.DOM_DELTA_PAGE:
+				// one screen at time scroll mode
+				return 120;
+			case event.DOM_DELTA_LINE:
+				// one line at time scroll mode
+				return 32;
+		}
+
+		if (!windowsChrome) {
+			return 1;
+		}
+
+		// Chromium on Windows has a bug where the scroll speed isn't correctly
+		// adjusted for high density displays. We need to correct for this so that
+		// scroll speed is consistent between browsers.
+		// https://bugs.chromium.org/p/chromium/issues/detail?id=1001735
+		// https://bugs.chromium.org/p/chromium/issues/detail?id=1207308
+		return (1 / window.devicePixelRatio);
+	}
+
+	private _onMousewheel(event: WheelEvent): void {
+		if ((event.deltaX === 0 || !this._options['handleScroll'].mouseWheel) &&
+			(event.deltaY === 0 || !this._options['handleScale'].mouseWheel)) {
+			return;
+		}
+
+		const scrollSpeedAdjustment = this._determineWheelSpeedAdjustment(event);
+
+		const deltaX = scrollSpeedAdjustment * event.deltaX / 100;
+		const deltaY = -(scrollSpeedAdjustment * event.deltaY / 100);
 
 		if (event.cancelable) {
 			event.preventDefault();
 		}
 
-		switch (event.deltaMode) {
-			case event.DOM_DELTA_PAGE:
-				// one screen at time scroll mode
-				deltaX *= 120;
-				deltaY *= 120;
-				break;
-
-			case event.DOM_DELTA_LINE:
-				// one line at time scroll mode
-				deltaX *= 32;
-				deltaY *= 32;
-				break;
-		}
-
-		if (deltaY !== 0 && this._options.handleScale.mouseWheel) {
+		if (deltaY !== 0 && this._options['handleScale'].mouseWheel) {
 			const zoomScale = Math.sign(deltaY) * Math.min(1, Math.abs(deltaY));
 			const scrollPosition = event.clientX - this._element.getBoundingClientRect().left;
 			this.model().zoomTime(scrollPosition as Coordinate, zoomScale);
 		}
 
-		if (deltaX !== 0 && this._options.handleScroll.mouseWheel) {
+		if (deltaX !== 0 && this._options['handleScroll'].mouseWheel) {
 			this.model().scrollChart(deltaX * -80 as Coordinate); // 80 is a made up coefficient, and minus is for the "natural" scroll
 		}
 	}
 
-	private _drawImpl(invalidateMask: InvalidateMask): void {
+	private _drawImpl(invalidateMask: InvalidateMask, time: number): void {
 		const invalidationType = invalidateMask.fullInvalidation();
 
 		// actions for full invalidation ONLY (not shared with light)
@@ -449,26 +633,73 @@ export class ChartWidget implements IDestroyable {
 			invalidationType === InvalidationLevel.Full ||
 			invalidationType === InvalidationLevel.Light
 		) {
-			const panes = this._model.panes();
-			for (let i = 0; i < panes.length; i++) {
-				if (invalidateMask.invalidateForPane(i).autoScale) {
-					panes[i].momentaryAutoScale();
-				}
-			}
-
-			if (invalidateMask.getFitContent()) {
-				this._model.timeScale().fitContent();
-			}
-
-			const logicalRange = invalidateMask.getLogicalRange();
-			if (logicalRange !== null) {
-				this._model.timeScale().setLogicalRange(logicalRange);
-			}
+			this._applyMomentaryAutoScale(invalidateMask);
+			this._applyTimeScaleInvalidations(invalidateMask, time);
 
 			this._timeAxisWidget.update();
+			this._paneWidgets.forEach((pane: PaneWidget) => {
+				pane.updatePriceAxisWidgets();
+			});
+
+			// In the case a full invalidation has been postponed during the draw, reapply
+			// the timescale invalidations. A full invalidation would mean there is a change
+			// in the timescale width (caused by price scale changes) that needs to be drawn
+			// right away to avoid flickering.
+			if (this._invalidateMask?.fullInvalidation() === InvalidationLevel.Full) {
+				this._invalidateMask.merge(invalidateMask);
+
+				this._updateGui();
+
+				this._applyMomentaryAutoScale(this._invalidateMask);
+				this._applyTimeScaleInvalidations(this._invalidateMask, time);
+
+				invalidateMask = this._invalidateMask;
+				this._invalidateMask = null;
+			}
 		}
 
 		this.paint(invalidateMask);
+	}
+
+	private _applyTimeScaleInvalidations(invalidateMask: InvalidateMask, time: number): void {
+		for (const tsInvalidation of invalidateMask.timeScaleInvalidations()) {
+			this._applyTimeScaleInvalidation(tsInvalidation, time);
+		}
+	}
+
+	private _applyMomentaryAutoScale(invalidateMask: InvalidateMask): void {
+		const panes = this._model.panes();
+		for (let i = 0; i < panes.length; i++) {
+			if (invalidateMask.invalidateForPane(i).autoScale) {
+				panes[i].momentaryAutoScale();
+			}
+		}
+	}
+
+	private _applyTimeScaleInvalidation(invalidation: TimeScaleInvalidation, time: number): void {
+		const timeScale = this._model.timeScale();
+		switch (invalidation.type) {
+			case TimeScaleInvalidationType.FitContent:
+				timeScale.fitContent();
+				break;
+			case TimeScaleInvalidationType.ApplyRange:
+				timeScale.setLogicalRange(invalidation.value);
+				break;
+			case TimeScaleInvalidationType.ApplyBarSpacing:
+				timeScale.setBarSpacing(invalidation.value);
+				break;
+			case TimeScaleInvalidationType.ApplyRightOffset:
+				timeScale.setRightOffset(invalidation.value);
+				break;
+			case TimeScaleInvalidationType.Reset:
+				timeScale.restoreDefault();
+				break;
+			case TimeScaleInvalidationType.Animation:
+				if (!invalidation.value.finished(time)) {
+					timeScale.setRightOffset(invalidation.value.getPosition(time));
+				}
+				break;
+		}
 	}
 
 	private _invalidateHandler(invalidateMask: InvalidateMask): void {
@@ -480,13 +711,21 @@ export class ChartWidget implements IDestroyable {
 
 		if (!this._drawPlanned) {
 			this._drawPlanned = true;
-			this._drawRafId = window.requestAnimationFrame(() => {
+			this._drawRafId = window.requestAnimationFrame((time: number) => {
 				this._drawPlanned = false;
 				this._drawRafId = 0;
 
 				if (this._invalidateMask !== null) {
-					this._drawImpl(this._invalidateMask);
+					const mask = this._invalidateMask;
 					this._invalidateMask = null;
+					this._drawImpl(mask, time);
+
+					for (const tsInvalidation of mask.timeScaleInvalidations()) {
+						if (tsInvalidation.type === TimeScaleInvalidationType.Animation && !tsInvalidation.value.finished(time)) {
+							this.model().setTimeScaleAnimation(tsInvalidation.value);
+							break;
+						}
+					}
 				}
 			});
 		}
@@ -496,10 +735,10 @@ export class ChartWidget implements IDestroyable {
 		this._syncGuiWithModel();
 	}
 
-	// private _destroySeparator(separator: PaneSeparator): void {
-	// 	this._tableElement.removeChild(separator.getElement());
-	// 	separator.destroy();
-	// }
+	private _destroySeparator(separator: PaneSeparator): void {
+		this._tableElement.removeChild(separator.getElement());
+		separator.destroy();
+	}
 
 	private _syncGuiWithModel(): void {
 		const panes = this._model.panes();
@@ -511,27 +750,29 @@ export class ChartWidget implements IDestroyable {
 			const paneWidget = ensureDefined(this._paneWidgets.pop());
 			this._tableElement.removeChild(paneWidget.getElement());
 			paneWidget.clicked().unsubscribeAll(this);
+			paneWidget.dblClicked().unsubscribeAll(this);
 			paneWidget.destroy();
 
-			// const paneSeparator = this._paneSeparators.pop();
-			// if (paneSeparator !== undefined) {
-			// 	this._destroySeparator(paneSeparator);
-			// }
+			const paneSeparator = this._paneSeparators.pop();
+			if (paneSeparator !== undefined) {
+				this._destroySeparator(paneSeparator);
+			}
 		}
 
 		// Create (if needed) new pane widgets and separators
 		for (let i = actualPaneWidgetsCount; i < targetPaneWidgetsCount; i++) {
 			const paneWidget = new PaneWidget(this, panes[i]);
-			paneWidget.clicked().subscribe(this._onPaneWidgetClicked.bind(this), this);
+			paneWidget.clicked().subscribe(this._onPaneWidgetClicked.bind(this, paneWidget), this);
+			paneWidget.dblClicked().subscribe(this._onPaneWidgetDblClicked.bind(this, paneWidget), this);
 
 			this._paneWidgets.push(paneWidget);
 
 			// create and insert separator
-			// if (i > 1) {
-			// 	const paneSeparator = new PaneSeparator(this, i - 1, i, true);
-			// 	this._paneSeparators.push(paneSeparator);
-			// 	this._tableElement.insertBefore(paneSeparator.getElement(), this._timeAxisWidget.getElement());
-			// }
+			if (i > 0) {
+				const paneSeparator = new PaneSeparator(this, i - 1, i);
+				this._paneSeparators.push(paneSeparator);
+				this._tableElement.insertBefore(paneSeparator.getElement(), this._timeAxisWidget.getElement());
+			}
 
 			// insert paneWidget
 			this._tableElement.insertBefore(paneWidget.getElement(), this._timeAxisWidget.getElement());
@@ -543,7 +784,7 @@ export class ChartWidget implements IDestroyable {
 			if (paneWidget.state() !== state) {
 				paneWidget.setState(state);
 			} else {
-				paneWidget.updatePriceAxisWidgets();
+				paneWidget.updatePriceAxisWidgetsStates();
 			}
 		}
 
@@ -551,51 +792,87 @@ export class ChartWidget implements IDestroyable {
 		this._adjustSizeImpl();
 	}
 
-	private _getMouseEventParamsImpl(index: TimePointIndex | null, point: Point | null): MouseEventParamsImpl {
-		const seriesPrices = new Map<Series, BarPrice | BarPrices>();
+	private _getMouseEventParamsImpl(
+		index: TimePointIndex | null,
+		point: Point | null,
+		event: TouchMouseEventData | null,
+		pane?: PaneWidget
+	): MouseEventParamsImpl {
+		const seriesData = new Map<Series<SeriesType>, SeriesPlotRow<SeriesType>>();
 		if (index !== null) {
 			const serieses = this._model.serieses();
-			serieses.forEach((s: Series) => {
+			serieses.forEach((s: Series<SeriesType>) => {
 				// TODO: replace with search left
-				const prices = s.dataAt(index);
-				if (prices !== null) {
-					seriesPrices.set(s, prices);
+				const data = s.bars().search(index);
+				if (data !== null) {
+					seriesData.set(s, data);
 				}
 			});
 		}
-		let clientTime: TimePoint | undefined;
+		let clientTime: unknown;
 		if (index !== null) {
-			const timePoint = this._model.timeScale().indexToTime(index);
-			if (timePoint !== null) {
+			const timePoint = this._model.timeScale().indexToTimeScalePoint(index)?.originalTime;
+			if (timePoint !== undefined) {
 				clientTime = timePoint;
 			}
 		}
 
 		const hoveredSource = this.model().hoveredSource();
-
-		const hoveredSeries = hoveredSource !== null && hoveredSource.source instanceof Series
-			? hoveredSource.source
-			: undefined;
-
-		const hoveredObject = hoveredSource !== null && hoveredSource.object !== undefined
-			? hoveredSource.object.externalId
-			: undefined;
+		const paneIndex = this._getPaneIndex(pane);
+		const hoveredInfo = buildHoveredEventInfo(hoveredSource, paneIndex);
 
 		return {
-			time: clientTime,
-			point: point || undefined,
-			hoveredSeries,
-			seriesPrices,
-			hoveredObject,
+			originalTime: clientTime,
+			index: index ?? undefined,
+			point: point ?? undefined,
+			paneIndex: paneIndex !== -1 ? paneIndex : undefined,
+			hoveredSeries: hoveredInfo.hoveredSeries,
+			seriesData,
+			hoveredObject: hoveredInfo.hoveredObject,
+			hoveredInfo: hoveredInfo.hoveredInfo,
+			touchMouseEventData: event ?? undefined,
 		};
 	}
 
-	private _onPaneWidgetClicked(time: TimePointIndex | null, point: Point): void {
-		this._clicked.fire(() => this._getMouseEventParamsImpl(time, point));
+	private _getPaneIndex(pane?: PaneWidget): number {
+		let paneIndex = -1;
+
+		if (pane) {
+			paneIndex = this._paneWidgets.indexOf(pane);
+		} else {
+			const crosshairPane = this.model().crosshairSource().pane();
+			if (crosshairPane !== null) {
+				paneIndex = this.model().panes().indexOf(crosshairPane);
+			}
+		}
+		return paneIndex;
 	}
 
-	private _onPaneWidgetCrosshairMoved(time: TimePointIndex | null, point: Point | null): void {
-		this._crosshairMoved.fire(() => this._getMouseEventParamsImpl(time, point));
+	private _onPaneWidgetClicked(
+		pane: PaneWidget,
+		time: TimePointIndex | null,
+		point: Point | null,
+		event: TouchMouseEventData
+	): void {
+		this._clicked.fire(() => this._getMouseEventParamsImpl(time, point, event, pane));
+	}
+
+	private _onPaneWidgetDblClicked(
+		pane: PaneWidget,
+		time: TimePointIndex | null,
+		point: Point | null,
+		event: TouchMouseEventData
+	): void {
+		this._dblClicked.fire(() => this._getMouseEventParamsImpl(time, point, event, pane));
+	}
+
+	private _onPaneWidgetCrosshairMoved(
+		time: TimePointIndex | null,
+		point: Point | null,
+		event: TouchMouseEventData | null
+	): void {
+		this.setCursorStyle(this.model().hoveredSource()?.cursorStyle ?? null);
+		this._crosshairMoved.fire(() => this._getMouseEventParamsImpl(time, point, event));
 	}
 
 	private _updateTimeAxisVisibility(): void {
@@ -604,10 +881,65 @@ export class ChartWidget implements IDestroyable {
 	}
 
 	private _isLeftAxisVisible(): boolean {
-		return this._options.leftPriceScale.visible;
+		return this._paneWidgets[0].state().leftPriceScale().options().visible;
 	}
 
 	private _isRightAxisVisible(): boolean {
-		return this._options.rightPriceScale.visible;
+		return this._paneWidgets[0].state().rightPriceScale().options().visible;
 	}
+
+	private _installObserver(): boolean {
+		// eslint-disable-next-line no-restricted-syntax
+		if (!('ResizeObserver' in window)) {
+			warn('Options contains "autoSize" flag, but the browser does not support ResizeObserver feature. Please provide polyfill.');
+			return false;
+		} else {
+			this._observer = new ResizeObserver((entries: ResizeObserverEntry[]) => {
+				// There is no need to check if entry.target === this._container since there is only
+				// a single element being observed.
+				// and we want to use the last entry (if multiple) because it would be most up to date
+				// (since the browser may batch multiple updates).
+				const containerEntry = entries[entries.length - 1];
+				if (!containerEntry) {
+					// this may be undefined if the entries array was empty.
+					return;
+				}
+
+				const newW = containerEntry.contentRect.width;
+				const newH = containerEntry.contentRect.height;
+
+				// Use forceRepaint=true to paint synchronously within this callback,
+				// rather than scheduling to the next animation frame. This prevents
+				// the visual "jitter" that occurs when the container has resized but
+				// the canvas hasn't repainted yet.
+				this.resize(newW, newH, true);
+			});
+			this._observer.observe(this._container, { box: 'border-box' });
+			return true;
+		}
+	}
+
+	private _uninstallObserver(): void {
+		if (this._observer !== null) {
+			this._observer.disconnect();
+		}
+		this._observer = null;
+	}
+}
+
+function disableSelection(element: HTMLElement): void {
+	element.style.userSelect = 'none';
+	// eslint-disable-next-line deprecation/deprecation
+	element.style.webkitUserSelect = 'none';
+	// eslint-disable-next-line @typescript-eslint/no-explicit-any,@typescript-eslint/no-unsafe-member-access
+	(element.style as any).msUserSelect = 'none';
+	// eslint-disable-next-line @typescript-eslint/no-explicit-any,@typescript-eslint/no-unsafe-member-access
+	(element.style as any).MozUserSelect = 'none';
+
+	// eslint-disable-next-line @typescript-eslint/no-explicit-any,@typescript-eslint/no-unsafe-member-access
+	(element.style as any).webkitTapHighlightColor = 'transparent';
+}
+
+function shouldSubscribeMouseWheel<HorzScaleItem>(options: ChartOptionsInternal<HorzScaleItem>): boolean {
+	return Boolean(options['handleScroll'].mouseWheel || options['handleScale'].mouseWheel);
 }

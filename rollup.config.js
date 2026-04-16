@@ -1,7 +1,12 @@
-const terser = require('rollup-plugin-terser').terser;
-const nodeResolve = require('@rollup/plugin-node-resolve').default;
-const replace = require('@rollup/plugin-replace');
-const packageJson = require('./package.json');
+import { default as nodeResolve } from '@rollup/plugin-node-resolve';
+import replace from '@rollup/plugin-replace';
+import { default as terser } from '@rollup/plugin-terser';
+import { fileURLToPath } from 'node:url';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+
+const packageJsonPath = resolve(fileURLToPath(import.meta.url), '../package.json');
+const packageJson = JSON.parse(readFileSync(packageJsonPath, 'utf8'));
 
 function getDevBuildMetadata() {
 	const now = new Date();
@@ -15,27 +20,31 @@ function getCurrentVersion() {
 
 const currentVersion = getCurrentVersion();
 
-function getConfig(inputFile, type, isProd) {
-	const isModular = type === 'module';
-	const suffix = isModular ? 'esm' : 'standalone';
-	const mode = isProd ? 'production' : 'development';
+const year = new Date().getFullYear();
 
+function getConfig(inputFile, { format, isProd, isStandalone }) {
+	const mode = isProd ? 'production' : 'development';
+	const extension = {
+		esm: 'mjs',
+		iife: 'js',
+	}[format];
 	const config = {
 		input: inputFile,
 		output: {
-			format: isModular ? 'esm' : 'iife',
-			file: `./dist/lightweight-charts.${suffix}.${mode}.js`,
+			format,
+			file: `./dist/lightweight-charts${isStandalone ? '.standalone' : ''}.${mode}.${extension}`,
 			banner: `
 /*!
  * @license
- * TradingView Lightweight Charts v${currentVersion}
- * Copyright (c) 2020 TradingView, Inc.
+ * TradingView Lightweight Charts™ v${currentVersion}
+ * Copyright (c) ${year} TradingView, Inc.
  * Licensed under Apache License 2.0 https://www.apache.org/licenses/LICENSE-2.0
  */`.trim(),
 		},
 		plugins: [
 			nodeResolve(),
 			replace({
+				preventAssignment: true,
 				values: {
 					// make sure that this values are synced with src/typings/globals/index.d.ts
 					'process.env.NODE_ENV': JSON.stringify(isProd ? 'production' : 'development'),
@@ -49,32 +58,42 @@ function getConfig(inputFile, type, isProd) {
 					inline_script: true,
 				},
 				mangle: {
-					module: (type === 'module'),
+					module: format === 'esm',
 					properties: {
 						regex: /^_(private|internal)_/,
 					},
 				},
 			}),
 		],
-		external: id => isModular && /^fancy-canvas(\/.+)?$/.test(id),
+		external: id => !isStandalone && /^fancy-canvas(\/.+)?$/.test(id),
 	};
-
 	return config;
 }
 
-const configs = [
-	getConfig('./lib/prod/src/index.js', 'module', false),
-	getConfig('./lib/prod/src/standalone.js', 'standalone', false),
-];
-
+const modes = [false];
 if (process.env.NODE_ENV === 'production') {
-	configs.push(
-		getConfig('./lib/prod/src/index.js', 'module', true),
-		getConfig('./lib/prod/src/standalone.js', 'standalone', true)
-	);
+	modes.push(true);
 }
+
+const configs = [];
+modes.forEach(mode => {
+	configs.push(
+		getConfig('./lib/prod/src/index.js', { format: 'esm', isProd: mode }),
+		getConfig('./lib/prod/src/index.js', {
+			format: 'esm',
+			isProd: mode,
+			isStandalone: true,
+		}),
+		getConfig('./lib/prod/src/standalone.js', {
+			format: 'iife',
+			isProd: mode,
+			isStandalone: true,
+		})
+	);
+});
 
 // eslint-disable-next-line no-console
 console.log(`Building version: ${currentVersion}`);
 
-module.exports = configs;
+// eslint-disable-next-line import/no-default-export
+export default configs;

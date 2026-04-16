@@ -7,8 +7,12 @@
  * see https://github.com/tradingview/lightweight-charts/issues/474
  */
 
-const path = require('path');
-const fs = require('fs');
+import * as path from 'node:path';
+import * as fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 
 function main() {
 	const packageJsonPath = path.resolve(__dirname, '..', 'package.json');
@@ -23,6 +27,4 @@ function main() {
 	fs.writeFileSync(packageJsonPath, JSON.stringify(packageJson, null, 2) + '\n', { encoding: 'utf-8' });
 }
 
-if (require.main === module) {
-	main();
-}
+main();
